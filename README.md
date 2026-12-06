@@ -23,53 +23,43 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
 
 <table>
   <tr>
-    <td width="32" align="center"><img src="docs/icons/scan.svg" width="18" height="18" alt="" /></td>
-    <td><strong>Document Scanning &amp; Direct Camera</strong></td>
+    <td width="270"><img src="docs/icons/scan.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Document Scanning &amp; Direct Camera</strong></td>
     <td>Uses Google ML Kit Document Scanner with an automatic fallback and a portrait-locked Direct Camera mode that prevents accidental 180-degree flips on flat desks.</td>
   </tr>
   <tr>
-    <td width="32" align="center"><img src="docs/icons/compress.svg" width="18" height="18" alt="" /></td>
-    <td><strong>Edge Detection &amp; 4-Corner Crop</strong></td>
+    <td width="270"><img src="docs/icons/compress.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Edge Detection &amp; 4-Corner Crop</strong></td>
     <td>Detects document boundaries on gallery imports and camera captures using Sobel edge + background contrast detection, opening an interactive 4-corner perspective cropper.</td>
   </tr>
   <tr>
-    <td width="32" align="center"><img src="docs/icons/id-card.svg" width="18" height="18" alt="" /></td>
-    <td><strong>ID Card A4 Mode</strong></td>
+    <td width="270"><img src="docs/icons/id-card.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>ID Card A4 Mode</strong></td>
     <td>Captures front and back sides and composes them onto a single print-ready A4 sheet preserving standard ISO/IEC 7810 ID-1 proportions.</td>
   </tr>
   <tr>
-    <td width="32" align="center"><img src="docs/icons/pdf.svg" width="18" height="18" alt="" /></td>
-    <td><strong>Exact Target-Size PDF Compression</strong></td>
+    <td width="270"><img src="docs/icons/pdf.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Exact Target-Size PDF Compression</strong></td>
     <td>Streams pages through a custom pure-Kotlin PDF 1.4 <code>/DCTDecode</code> writer with stepped presets for under 500 KB, 1 MB, 2 MB, or a custom KB budget.</td>
   </tr>
   <tr>
-    <td width="32" align="center"><img src="docs/icons/watermark.svg" width="18" height="18" alt="" /></td>
-    <td><strong>Protective Diagonal Watermarks</strong></td>
+    <td width="270"><img src="docs/icons/watermark.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Protective Diagonal Watermarks</strong></td>
     <td>Tiles customizable diagonal text across sensitive scans (such as ID cards) using native Android HarfBuzz text shaping for full Arabic and Latin support.</td>
   </tr>
   <tr>
-    <td width="32" align="center"><img src="docs/icons/pdf.svg" width="18" height="18" alt="" /></td>
-    <td><strong>Import Existing PDFs</strong></td>
+    <td width="270"><img src="docs/icons/pdf.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Import Existing PDFs</strong></td>
     <td>Renders existing PDF files locally via <code>PdfRenderer</code> so you can compress large PDFs, apply watermarks, reorder, or remove pages without external tools.</td>
   </tr>
   <tr>
-    <td width="32" align="center"><img src="docs/icons/merge.svg" width="18" height="18" alt="" /></td>
-    <td><strong>Merge, Reorder &amp; Folders</strong></td>
+    <td width="270"><img src="docs/icons/merge.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Merge, Reorder &amp; Folders</strong></td>
     <td>Combine multiple documents into one, inspect all pages in a grid overview, rotate 90 or 180 degrees, apply print-ready filters, and organize with folders.</td>
   </tr>
   <tr>
-    <td width="32" align="center"><img src="docs/icons/lock.svg" width="18" height="18" alt="" /></td>
-    <td><strong>Biometric App Lock</strong></td>
+    <td width="270"><img src="docs/icons/lock.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Biometric App Lock</strong></td>
     <td>Optional fingerprint, face, or device PIN protection via AndroidX Biometric with automatic re-lock after leaving the app.</td>
   </tr>
   <tr>
-    <td width="32" align="center"><img src="docs/icons/shortcut.svg" width="18" height="18" alt="" /></td>
-    <td><strong>App Shortcuts</strong></td>
+    <td width="270"><img src="docs/icons/shortcut.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>App Shortcuts</strong></td>
     <td>Long-press the launcher icon to jump directly into scanning a document or capturing an ID card.</td>
   </tr>
   <tr>
-    <td width="32" align="center"><img src="docs/icons/globe.svg" width="18" height="18" alt="" /></td>
-    <td><strong>Bilingual RTL / LTR &amp; OLED Dark Theme</strong></td>
+    <td width="270"><img src="docs/icons/globe.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Bilingual RTL / LTR &amp; Dark Theme</strong></td>
     <td>Full Arabic (RTL) and English (LTR) localization with live switching and light/dark/system themes.</td>
   </tr>
 </table>
