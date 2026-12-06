@@ -24,6 +24,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.frscan.app.AppContainer
 import com.frscan.app.BuildConfig
+import com.frscan.app.IncomingSharePayload
 import com.frscan.app.engine.UpdateChecker
 import com.frscan.app.ui.screens.DocumentScreen
 import com.frscan.app.ui.screens.HomeScreen
@@ -50,7 +51,9 @@ private const val UPDATE_SNOOZE_INTERVAL_MS = 24L * 60L * 60L * 1000L
 fun FrscanNavHost(
     container: AppContainer,
     pendingShortcutAction: String?,
-    onConsumeShortcut: () -> Unit
+    onConsumeShortcut: () -> Unit,
+    pendingSharePayload: IncomingSharePayload?,
+    onConsumeShare: () -> Unit
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
@@ -61,9 +64,18 @@ fun FrscanNavHost(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val dir = if (isRtl) -1 else 1
 
-    // Silent background check for GitHub Release updates on launch (at most once per 6h)
+    // Ensure incoming share lands on HomeScreen to process cleanly
+    LaunchedEffect(pendingSharePayload) {
+        if (pendingSharePayload != null) {
+            navController.popBackStack(Routes.HOME, inclusive = false)
+        }
+    }
+
+    // Silent background check for GitHub Release updates on launch (skipped if launched via Share)
     LaunchedEffect(prefs.autoCheckUpdates) {
-        if (checkedLaunchOnce || !prefs.autoCheckUpdates) return@LaunchedEffect
+        if (checkedLaunchOnce || !prefs.autoCheckUpdates || pendingSharePayload != null) {
+            return@LaunchedEffect
+        }
         checkedLaunchOnce = true
 
         val now = System.currentTimeMillis()
@@ -121,6 +133,8 @@ fun FrscanNavHost(
                 storage = container.storage,
                 pendingShortcutAction = pendingShortcutAction,
                 onConsumeShortcut = onConsumeShortcut,
+                pendingSharePayload = pendingSharePayload,
+                onConsumeShare = onConsumeShare,
                 onOpenDocument = { docId -> navController.navigate(Routes.document(docId)) },
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) }
             )
@@ -142,6 +156,9 @@ fun FrscanNavHost(
                 viewModel = vm,
                 storage = container.storage,
                 prefs = prefs,
+                onOpenDocument = { newDocId ->
+                    navController.navigate(Routes.document(newDocId))
+                },
                 onBack = { navController.popBackStack() }
             )
         }

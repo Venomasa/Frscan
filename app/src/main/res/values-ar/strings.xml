@@ -190,4 +190,29 @@
     <string name="update_downloading_unknown">جارٍ تنزيل التحديث… %s</string>
     <string name="update_download_failed">تعذر تنزيل التحديث. حاول مجدداً أو افتح GitHub.</string>
     <string name="update_allow_install">اسمح لـ Frscan بتثبيت التحديثات من إعدادات الجهاز ثم اضغط تحديث الآن.</string>
+
+    <!-- Redact (Blackout / Pixelate) -->
+    <string name="redact">إخفاء</string>
+    <string name="redact_blackout">تعتيم أسود</string>
+    <string name="redact_pixelate">تمويه</string>
+    <string name="redact_instruction">اسحب فوق أي رقم أو نص حساس لإخفائه نهائياً</string>
+    <string name="undo">تراجع</string>
+    <string name="clear_all">مسح الكل</string>
+
+    <!-- Book Spread Split -->
+    <string name="book_split">تقسيم كتاب</string>
+    <string name="split_rtl_arabic">اليمين أولاً (عربي)</string>
+    <string name="split_ltr_english">اليسار أولاً (إنجليزي)</string>
+    <string name="split_instruction">اسحب الخط الفاصل بين صفحتي الكتاب</string>
+    <string name="split_apply">تقسيم لصفحتين</string>
+
+    <!-- Selective Export & Extract -->
+    <string name="select_pages">تحديد</string>
+    <string name="done_selecting">إنهاء</string>
+    <string name="select_all">تحديد الكل</string>
+    <string name="selected_count">تم تحديد %d</string>
+    <string name="export_selected">تصدير (%d)</string>
+    <string name="extract_new_doc">فصل في مستند</string>
+    <string name="extract_doc_title">اسم المستند الجديد</string>
+    <string name="extracted_suffix">مقتطف</string>
 </resources>

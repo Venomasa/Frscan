@@ -8,10 +8,13 @@ import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import com.frscan.app.data.db.PageEntity
 import com.frscan.app.engine.AutoDocumentDetector
+import com.frscan.app.engine.BookSplitEngine
 import com.frscan.app.engine.ImageFilterEngine
 import com.frscan.app.engine.NormalizedQuad
+import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.PageFilterType
 import com.frscan.app.engine.PerspectiveCropEngine
+import com.frscan.app.engine.RedactEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -301,6 +304,121 @@ class ScanFileStorage(private val context: Context) {
             }
         } finally {
             cropped.recycle()
+        }
+    }
+
+    suspend fun applyRedactionsToPage(
+        page: PageEntity,
+        regions: List<NormalizedRect>
+    ) = withContext(Dispatchers.IO) {
+        val origFile = File(page.originalPath)
+        val source = decodeFileSafely(origFile, maxDimension = 2800) ?: return@withContext
+
+        val oriented = try {
+            if (page.rotationDegrees % 360 != 0) {
+                ImageFilterEngine.rotateBitmap(source, page.rotationDegrees)
+            } else {
+                source
+            }
+        } finally {
+            if (page.rotationDegrees % 360 != 0) {
+                source.recycle()
+            }
+        }
+
+        val redacted = try {
+            RedactEngine.applyRedactions(oriented, regions)
+        } finally {
+            oriented.recycle()
+        }
+
+        try {
+            writeJpeg(redacted, origFile, quality = 92)
+            val filtered = ImageFilterEngine.processBitmap(
+                redacted,
+                PageFilterType.fromString(page.filterType),
+                rotationDegrees = 0
+            )
+            try {
+                writeJpeg(filtered, File(page.processedPath), quality = 90)
+                writeThumbnail(filtered, File(page.thumbPath))
+            } finally {
+                filtered.recycle()
+            }
+        } finally {
+            redacted.recycle()
+        }
+    }
+
+    /**
+     * Splits [page] vertically into two pages. Overwrites [page]'s files with the first half,
+     * and creates a brand-new [PageFileSet] in [docId]'s directory for the second half.
+     */
+    suspend fun splitPageIntoTwoFiles(
+        docId: Long,
+        page: PageEntity,
+        splitRatio: Float,
+        rtlOrder: Boolean
+    ): PageFileSet? = withContext(Dispatchers.IO) {
+        val origFile = File(page.originalPath)
+        val source = decodeFileSafely(origFile, maxDimension = 2800) ?: return@withContext null
+
+        val oriented = try {
+            if (page.rotationDegrees % 360 != 0) {
+                ImageFilterEngine.rotateBitmap(source, page.rotationDegrees)
+            } else {
+                source
+            }
+        } finally {
+            if (page.rotationDegrees % 360 != 0) {
+                source.recycle()
+            }
+        }
+
+        val (firstBmp, secondBmp) = try {
+            BookSplitEngine.splitBitmap(oriented, splitRatio, rtlOrder)
+        } finally {
+            oriented.recycle()
+        }
+
+        val filter = PageFilterType.fromString(page.filterType)
+
+        try {
+            // 1. Overwrite existing page with first half
+            writeJpeg(firstBmp, origFile, quality = 92)
+            val firstProcessed = ImageFilterEngine.processBitmap(firstBmp, filter, 0)
+            try {
+                writeJpeg(firstProcessed, File(page.processedPath), quality = 90)
+                writeThumbnail(firstProcessed, File(page.thumbPath))
+            } finally {
+                firstProcessed.recycle()
+            }
+
+            // 2. Write new page files for second half
+            val dir = docDir(docId)
+            val token = UUID.randomUUID().toString().take(12)
+            val secondOrig = File(dir, "orig_$token.jpg")
+            val secondProc = File(dir, "proc_$token.jpg")
+            val secondThumb = File(dir, "thumb_$token.jpg")
+
+            writeJpeg(secondBmp, secondOrig, quality = 92)
+            val secondProcessed = ImageFilterEngine.processBitmap(secondBmp, filter, 0)
+            try {
+                writeJpeg(secondProcessed, secondProc, quality = 90)
+                writeThumbnail(secondProcessed, secondThumb)
+            } finally {
+                secondProcessed.recycle()
+            }
+
+            PageFileSet(
+                originalPath = secondOrig.absolutePath,
+                processedPath = secondProc.absolutePath,
+                thumbPath = secondThumb.absolutePath,
+                appliedFilter = filter
+            )
+        } finally {
+            firstBmp.recycle()
+            secondBmp.recycle()
         }
     }
 

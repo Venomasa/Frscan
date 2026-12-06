@@ -72,10 +72,22 @@ interface PageDao {
     suspend fun getMaxPageIndex(docId: Long): Int
 
     @Insert
+    suspend fun insert(page: PageEntity): Long
+
+    @Insert
     suspend fun insertAll(pages: List<PageEntity>)
 
     @Update
     suspend fun update(page: PageEntity)
+
+    @Query("UPDATE pages SET pageIndex = pageIndex + 1 WHERE documentId = :docId AND pageIndex > :afterIndex")
+    suspend fun shiftIndicesAfter(docId: Long, afterIndex: Int)
+
+    @Transaction
+    suspend fun insertPageAfter(docId: Long, afterIndex: Int, newPage: PageEntity): Long {
+        shiftIndicesAfter(docId, afterIndex)
+        return insert(newPage)
+    }
 
     @Query("DELETE FROM pages WHERE id = :pageId")
     suspend fun deleteById(pageId: Long)

@@ -190,4 +190,29 @@
     <string name="update_downloading_unknown">Downloading update… %s</string>
     <string name="update_download_failed">Download failed. Please retry or open GitHub.</string>
     <string name="update_allow_install">Allow Frscan to install updates in Android Settings, then tap Update Now again.</string>
+
+    <!-- Redact (Blackout / Pixelate) -->
+    <string name="redact">Redact</string>
+    <string name="redact_blackout">Blackout</string>
+    <string name="redact_pixelate">Blur / Pixelate</string>
+    <string name="redact_instruction">Drag over any sensitive text or number to hide it permanently</string>
+    <string name="undo">Undo</string>
+    <string name="clear_all">Clear all</string>
+
+    <!-- Book Spread Split -->
+    <string name="book_split">Book split</string>
+    <string name="split_rtl_arabic">Right first (Arabic)</string>
+    <string name="split_ltr_english">Left first (English)</string>
+    <string name="split_instruction">Drag the divider line between the two book pages</string>
+    <string name="split_apply">Split into 2 pages</string>
+
+    <!-- Selective Export & Extract -->
+    <string name="select_pages">Select</string>
+    <string name="done_selecting">Done</string>
+    <string name="select_all">Select all</string>
+    <string name="selected_count">%d selected</string>
+    <string name="export_selected">Export (%d)</string>
+    <string name="extract_new_doc">Extract to new doc</string>
+    <string name="extract_doc_title">New document title</string>
+    <string name="extracted_suffix">Extract</string>
 </resources>

@@ -98,6 +98,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.frscan.app.IncomingSharePayload
 import com.frscan.app.MainActivity
 import com.frscan.app.R
 import com.frscan.app.data.db.DocumentWithMeta
@@ -132,6 +133,8 @@ fun HomeScreen(
     storage: ScanFileStorage,
     pendingShortcutAction: String?,
     onConsumeShortcut: () -> Unit,
+    pendingSharePayload: IncomingSharePayload?,
+    onConsumeShare: () -> Unit,
     onOpenDocument: (Long) -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -328,6 +331,31 @@ fun HomeScreen(
         )
     }
 
+    LaunchedEffect(pendingSharePayload) {
+        val payload = pendingSharePayload ?: return@LaunchedEffect
+        onConsumeShare()
+        when (payload) {
+            is IncomingSharePayload.Pdf -> {
+                viewModel.importPdfDocument(payload.uri) { docId ->
+                    if (docId != null) {
+                        onOpenDocument(docId)
+                    } else {
+                        scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.pdf_import_failed)) }
+                    }
+                }
+            }
+            is IncomingSharePayload.Images -> {
+                handleIncomingUris(
+                    uris = payload.uris,
+                    target = ScanTarget.DOCUMENT,
+                    autoEnhance = true,
+                    applyExif = true,
+                    lockPortrait = false
+                )
+            }
+        }
+    }
+
     LaunchedEffect(pendingShortcutAction) {
         when (pendingShortcutAction) {
             MainActivity.ACTION_QUICK_SCAN -> {
@@ -342,7 +370,9 @@ fun HomeScreen(
     }
 
     LaunchedEffect(prefs.autoLaunchScanner) {
-        if (prefs.autoLaunchScanner && !autoLaunchedOnce && pendingShortcutAction == null) {
+        if (prefs.autoLaunchScanner && !autoLaunchedOnce &&
+            pendingShortcutAction == null && pendingSharePayload == null
+        ) {
             autoLaunchedOnce = true
             startScanner(ScanTarget.DOCUMENT)
         }

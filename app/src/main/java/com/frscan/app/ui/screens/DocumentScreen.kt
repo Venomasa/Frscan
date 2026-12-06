@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,15 +46,22 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.HideSource
 import androidx.compose.material.icons.filled.Rotate90DegreesCw
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -64,6 +70,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -103,9 +110,11 @@ import com.frscan.app.data.prefs.UserPrefsState
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.engine.PageFilterType
 import com.frscan.app.engine.ScannerLauncher
+import com.frscan.app.ui.components.BookSplitDialog
 import com.frscan.app.ui.components.ExportSheet
 import com.frscan.app.ui.components.FallbackCaptureDialog
 import com.frscan.app.ui.components.ManualCropDialog
+import com.frscan.app.ui.components.RedactDialog
 import com.frscan.app.ui.viewmodel.DocumentViewModel
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.launch
@@ -117,6 +126,7 @@ fun DocumentScreen(
     viewModel: DocumentViewModel,
     storage: ScanFileStorage,
     prefs: UserPrefsState,
+    onOpenDocument: (Long) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -132,11 +142,18 @@ fun DocumentScreen(
     val filmstripState = rememberLazyListState()
 
     var showOverviewGrid by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedPageIds by remember { mutableStateOf(setOf<Long>()) }
+    var showExtractDialog by remember { mutableStateOf(false) }
+    var exportPagesOverride by remember { mutableStateOf<List<PageEntity>?>(null) }
+
     var showFilterStrip by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var deletePageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var cropPageTarget by remember { mutableStateOf<PageEntity?>(null) }
+    var redactPageTarget by remember { mutableStateOf<PageEntity?>(null) }
+    var splitPageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var showFallbackDialog by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
@@ -146,6 +163,15 @@ fun DocumentScreen(
     LaunchedEffect(pagerState.currentPage, pages.size) {
         if (pages.size > 1 && pagerState.currentPage in pages.indices) {
             filmstripState.animateScrollToItem(pagerState.currentPage)
+        }
+    }
+
+    LaunchedEffect(pages) {
+        val validIds = pages.map { it.id }.toSet()
+        selectedPageIds = selectedPageIds.intersect(validIds)
+        if (pages.size <= 1) {
+            selectionMode = false
+            showOverviewGrid = false
         }
     }
 
@@ -229,74 +255,163 @@ fun DocumentScreen(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.back)
-                        )
-                    }
-                },
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = document?.title ?: "",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        IconButton(onClick = { showRenameDialog = true }) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = stringResource(R.string.rename),
-                                modifier = Modifier.size(18.dp)
-                            )
+            if (showOverviewGrid && selectionMode) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = {
+                            selectionMode = false
+                            selectedPageIds = emptySet()
+                        }) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.done_selecting))
+                        }
+                    },
+                    title = {
+                        Text(stringResource(R.string.selected_count, selectedPageIds.size))
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            selectedPageIds = if (selectedPageIds.size == pages.size) {
+                                emptySet()
+                            } else {
+                                pages.map { it.id }.toSet()
+                            }
+                        }) {
+                            Icon(Icons.Default.SelectAll, contentDescription = stringResource(R.string.select_all))
+                        }
+                        TextButton(onClick = {
+                            selectionMode = false
+                            selectedPageIds = emptySet()
+                        }) {
+                            Text(stringResource(R.string.done_selecting))
                         }
                     }
-                },
-                actions = {
-                    if (pages.size > 1) {
-                        IconButton(onClick = { showOverviewGrid = !showOverviewGrid }) {
+                )
+            } else {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
                             Icon(
-                                imageVector = if (showOverviewGrid) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.GridView,
-                                contentDescription = stringResource(
-                                    if (showOverviewGrid) R.string.single_page_view else R.string.view_all_pages
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.back)
+                            )
+                        }
+                    },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = document?.title ?: "",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            IconButton(onClick = { showRenameDialog = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = stringResource(R.string.rename),
+                                    modifier = Modifier.size(18.dp)
                                 )
+                            }
+                        }
+                    },
+                    actions = {
+                        if (showOverviewGrid && pages.size > 1) {
+                            IconButton(onClick = {
+                                selectionMode = true
+                                selectedPageIds = emptySet()
+                            }) {
+                                Icon(Icons.Default.CheckBox, contentDescription = stringResource(R.string.select_pages))
+                            }
+                        }
+                        if (pages.size > 1) {
+                            IconButton(onClick = {
+                                showOverviewGrid = !showOverviewGrid
+                                if (!showOverviewGrid) {
+                                    selectionMode = false
+                                    selectedPageIds = emptySet()
+                                }
+                            }) {
+                                Icon(
+                                    imageVector = if (showOverviewGrid) Icons.AutoMirrored.Filled.MenuBook
+                                    else Icons.Default.GridView,
+                                    contentDescription = stringResource(
+                                        if (showOverviewGrid) R.string.single_page_view else R.string.view_all_pages
+                                    )
+                                )
+                            }
+                        }
+                        if (pages.isNotEmpty() && !showOverviewGrid) {
+                            Text(
+                                text = stringResource(
+                                    R.string.page_indicator,
+                                    pagerState.currentPage + 1,
+                                    pages.size
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 4.dp)
                             )
                         }
+                        Button(
+                            onClick = {
+                                exportPagesOverride = null
+                                showExportSheet = true
+                            },
+                            enabled = pages.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.share_action))
+                        }
                     }
-                    if (pages.isNotEmpty() && !showOverviewGrid) {
-                        Text(
-                            text = stringResource(
-                                R.string.page_indicator,
-                                pagerState.currentPage + 1,
-                                pages.size
-                            ),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(end = 4.dp)
-                        )
-                    }
-                    Button(
-                        onClick = { showExportSheet = true },
-                        enabled = pages.isNotEmpty(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.padding(end = 8.dp)
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.share_action))
-                    }
-                }
-            )
+                )
+            }
         },
         bottomBar = {
-            if (currentPage != null && !showOverviewGrid) {
+            if (showOverviewGrid && selectionMode) {
+                Surface(
+                    tonalElevation = 2.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            enabled = selectedPageIds.isNotEmpty() && !isProcessing,
+                            onClick = { showExtractDialog = true },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.extract_new_doc))
+                        }
+                        Button(
+                            enabled = selectedPageIds.isNotEmpty() && !isProcessing,
+                            onClick = {
+                                val chosen = pages.filter { it.id in selectedPageIds }
+                                if (chosen.isNotEmpty()) {
+                                    exportPagesOverride = chosen
+                                    showExportSheet = true
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.export_selected, selectedPageIds.size))
+                        }
+                    }
+                }
+            } else if (currentPage != null && !showOverviewGrid) {
                 Surface(
                     tonalElevation = 2.dp,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -432,43 +547,68 @@ fun DocumentScreen(
                             }
                         }
 
-                        // Primary edit dock (Rotate 90, Flip 180, Filters, Crop, Add)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly
+                        // Clean horizontally scrollable edit dock
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
                         ) {
-                            EditorDockButton(
-                                icon = Icons.Default.Rotate90DegreesCw,
-                                label = stringResource(R.string.rotate),
-                                enabled = !isProcessing,
-                                onClick = { viewModel.rotatePage(currentPage.id, 90) }
-                            )
-                            EditorDockButton(
-                                icon = Icons.Default.Sync,
-                                label = stringResource(R.string.flip_180),
-                                enabled = !isProcessing,
-                                onClick = { viewModel.rotatePage(currentPage.id, 180) }
-                            )
-                            EditorDockButton(
-                                icon = Icons.Default.AutoFixHigh,
-                                label = stringResource(R.string.filters),
-                                enabled = !isProcessing,
-                                onClick = { showFilterStrip = !showFilterStrip }
-                            )
-                            EditorDockButton(
-                                icon = Icons.Default.Crop,
-                                label = stringResource(R.string.manual_crop),
-                                enabled = !isProcessing,
-                                onClick = { cropPageTarget = currentPage }
-                            )
-                            EditorDockButton(
-                                icon = Icons.Default.AddPhotoAlternate,
-                                label = stringResource(R.string.add_page),
-                                enabled = !isProcessing,
-                                onClick = { startAddPageScanner() }
-                            )
+                            item {
+                                EditorDockButton(
+                                    icon = Icons.Default.Rotate90DegreesCw,
+                                    label = stringResource(R.string.rotate),
+                                    enabled = !isProcessing,
+                                    onClick = { viewModel.rotatePage(currentPage.id, 90) }
+                                )
+                            }
+                            item {
+                                EditorDockButton(
+                                    icon = Icons.Default.Sync,
+                                    label = stringResource(R.string.flip_180),
+                                    enabled = !isProcessing,
+                                    onClick = { viewModel.rotatePage(currentPage.id, 180) }
+                                )
+                            }
+                            item {
+                                EditorDockButton(
+                                    icon = Icons.Default.AutoFixHigh,
+                                    label = stringResource(R.string.filters),
+                                    enabled = !isProcessing,
+                                    onClick = { showFilterStrip = !showFilterStrip }
+                                )
+                            }
+                            item {
+                                EditorDockButton(
+                                    icon = Icons.Default.Crop,
+                                    label = stringResource(R.string.manual_crop),
+                                    enabled = !isProcessing,
+                                    onClick = { cropPageTarget = currentPage }
+                                )
+                            }
+                            item {
+                                EditorDockButton(
+                                    icon = Icons.Default.HideSource,
+                                    label = stringResource(R.string.redact),
+                                    enabled = !isProcessing,
+                                    onClick = { redactPageTarget = currentPage }
+                                )
+                            }
+                            item {
+                                EditorDockButton(
+                                    icon = Icons.Default.VerticalSplit,
+                                    label = stringResource(R.string.book_split),
+                                    enabled = !isProcessing,
+                                    onClick = { splitPageTarget = currentPage }
+                                )
+                            }
+                            item {
+                                EditorDockButton(
+                                    icon = Icons.Default.AddPhotoAlternate,
+                                    label = stringResource(R.string.add_page),
+                                    enabled = !isProcessing,
+                                    onClick = { startAddPageScanner() }
+                                )
+                            }
                         }
                     }
                 }
@@ -491,34 +631,61 @@ fun DocumentScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         itemsIndexed(pages, key = { _, p -> p.id }) { idx, page ->
+                            val isSelected = page.id in selectedPageIds
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        showOverviewGrid = false
-                                        scope.launch { pagerState.scrollToPage(idx) }
+                                        if (selectionMode) {
+                                            selectedPageIds = if (isSelected) {
+                                                selectedPageIds - page.id
+                                            } else {
+                                                selectedPageIds + page.id
+                                            }
+                                        } else {
+                                            showOverviewGrid = false
+                                            scope.launch { pagerState.scrollToPage(idx) }
+                                        }
                                     },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                                 border = BorderStroke(
-                                    width = if (idx == pagerState.currentPage) 2.dp else 1.dp,
-                                    color = if (idx == pagerState.currentPage) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outline
+                                    width = if ((selectionMode && isSelected) || (!selectionMode && idx == pagerState.currentPage)) 2.dp else 1.dp,
+                                    color = if ((selectionMode && isSelected) || (!selectionMode && idx == pagerState.currentPage)) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outline
+                                    }
                                 )
                             ) {
                                 Column {
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(context)
-                                            .data(File(page.thumbPath))
-                                            .memoryCacheKey("${page.thumbPath}_${page.updatedAt}")
-                                            .diskCacheKey("${page.thumbPath}_${page.updatedAt}")
-                                            .build(),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(0.75f)
-                                    )
+                                    Box {
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data(File(page.thumbPath))
+                                                .memoryCacheKey("${page.thumbPath}_${page.updatedAt}")
+                                                .diskCacheKey("${page.thumbPath}_${page.updatedAt}")
+                                                .build(),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(0.75f)
+                                        )
+                                        if (selectionMode) {
+                                            Checkbox(
+                                                checked = isSelected,
+                                                onCheckedChange = {
+                                                    selectedPageIds = if (isSelected) {
+                                                        selectedPageIds - page.id
+                                                    } else {
+                                                        selectedPageIds + page.id
+                                                    }
+                                                },
+                                                modifier = Modifier.align(Alignment.TopEnd)
+                                            )
+                                        }
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -530,16 +697,18 @@ fun DocumentScreen(
                                             text = "${idx + 1}",
                                             style = MaterialTheme.typography.labelLarge
                                         )
-                                        IconButton(
-                                            onClick = { deletePageTarget = page },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = stringResource(R.string.delete_page),
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                        if (!selectionMode) {
+                                            IconButton(
+                                                onClick = { deletePageTarget = page },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = stringResource(R.string.delete_page),
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -596,6 +765,28 @@ fun DocumentScreen(
         )
     }
 
+    if (showExtractDialog && document != null) {
+        val defaultTitle = "${document!!.title} (${stringResource(R.string.extracted_suffix)})"
+        TextInputDialog(
+            title = stringResource(R.string.extract_new_doc),
+            label = stringResource(R.string.extract_doc_title),
+            initialValue = defaultTitle,
+            confirmLabel = stringResource(R.string.create),
+            onConfirm = { newTitle ->
+                val chosenIds = selectedPageIds
+                showExtractDialog = false
+                selectionMode = false
+                selectedPageIds = emptySet()
+                viewModel.extractPagesToNewDocument(chosenIds, newTitle) { newDocId ->
+                    if (newDocId != null) {
+                        onOpenDocument(newDocId)
+                    }
+                }
+            },
+            onDismiss = { showExtractDialog = false }
+        )
+    }
+
     cropPageTarget?.let { target ->
         ManualCropDialog(
             imagePath = target.originalPath,
@@ -604,6 +795,30 @@ fun DocumentScreen(
             onApplyCrop = { quad ->
                 cropPageTarget = null
                 viewModel.applyManualCrop(target.id, quad)
+            }
+        )
+    }
+
+    redactPageTarget?.let { target ->
+        RedactDialog(
+            imagePath = target.originalPath,
+            rotationDegrees = target.rotationDegrees,
+            onDismiss = { redactPageTarget = null },
+            onApplyRedactions = { regions ->
+                redactPageTarget = null
+                viewModel.applyRedactions(target.id, regions)
+            }
+        )
+    }
+
+    splitPageTarget?.let { target ->
+        BookSplitDialog(
+            imagePath = target.originalPath,
+            rotationDegrees = target.rotationDegrees,
+            onDismiss = { splitPageTarget = null },
+            onApplySplit = { ratio, rtl ->
+                splitPageTarget = null
+                viewModel.splitPage(target.id, ratio, rtl) { }
             }
         )
     }
@@ -633,13 +848,17 @@ fun DocumentScreen(
     }
 
     if (showExportSheet && document != null) {
+        val pagesToExport = exportPagesOverride ?: pages
         ExportSheet(
             title = document!!.title,
-            pages = pages,
+            pages = pagesToExport,
             defaultPageSize = prefs.defaultPageSize,
             defaultWatermarkOn = document!!.isIdCard,
             exportEngine = viewModel.exportEngine,
-            onDismiss = { showExportSheet = false },
+            onDismiss = {
+                showExportSheet = false
+                exportPagesOverride = null
+            },
             onExportRun = { t, p, opts -> viewModel.runExport(t, p, opts) },
             onShowMessage = { msg ->
                 scope.launch { snackbarHostState.showSnackbar(msg) }
@@ -701,8 +920,6 @@ private fun ZoomablePageImage(
                         val zoomChange = event.calculateZoom()
                         val panChange = event.calculatePan()
 
-                        // Only consume touch events when pinching (2+ fingers) or already zoomed in.
-                        // At 1x zoom with 1 finger, leave events unconsumed so HorizontalPager swipes cleanly.
                         if (pressedCount >= 2 || scale > 1.02f) {
                             val newScale = (scale * zoomChange).coerceIn(1f, 4f)
                             if (newScale > 1.02f) {
@@ -749,7 +966,7 @@ private fun EditorDockButton(
     TextButton(
         onClick = onClick,
         enabled = enabled,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp))

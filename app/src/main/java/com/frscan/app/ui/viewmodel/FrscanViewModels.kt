@@ -20,6 +20,7 @@ import com.frscan.app.data.storage.StorageStats
 import com.frscan.app.engine.ExportOptions
 import com.frscan.app.engine.ExportResult
 import com.frscan.app.engine.NormalizedQuad
+import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.PageFilterType
 import com.frscan.app.engine.PdfExportEngine
 import com.frscan.app.engine.PdfImportEngine
@@ -286,6 +287,50 @@ class DocumentViewModel(
             isProcessing.value = true
             try {
                 repository.applyManualCrop(pageId, quad)
+            } finally {
+                isProcessing.value = false
+            }
+        }
+    }
+
+    fun applyRedactions(pageId: Long, regions: List<NormalizedRect>) {
+        viewModelScope.launch {
+            isProcessing.value = true
+            try {
+                repository.redactPage(pageId, regions)
+            } finally {
+                isProcessing.value = false
+            }
+        }
+    }
+
+    fun splitPage(
+        pageId: Long,
+        splitRatio: Float,
+        rtlOrder: Boolean,
+        onDone: () -> Unit
+    ) {
+        viewModelScope.launch {
+            isProcessing.value = true
+            try {
+                repository.splitPageIntoTwo(pageId, splitRatio, rtlOrder)
+                onDone()
+            } finally {
+                isProcessing.value = false
+            }
+        }
+    }
+
+    fun extractPagesToNewDocument(
+        selectedPageIds: Set<Long>,
+        newTitle: String,
+        onCreated: (Long?) -> Unit
+    ) {
+        viewModelScope.launch {
+            isProcessing.value = true
+            try {
+                val newId = repository.extractPagesToNewDocument(docId, selectedPageIds, newTitle)
+                onCreated(newId)
             } finally {
                 isProcessing.value = false
             }

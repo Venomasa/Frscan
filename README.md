@@ -6,7 +6,7 @@
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
     <img src="https://img.shields.io/badge/Download-APK%202.85%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.1.0-0F172A?style=flat-square" alt="Version 1.1.0" />
+  <img src="https://img.shields.io/badge/Version-1.2.0-0F172A?style=flat-square" alt="Version 1.2.0" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -47,8 +47,20 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
     <td>Renders existing PDF files locally via <code>PdfRenderer</code> so you can compress large PDFs, apply watermarks, reorder, or remove pages without external tools.</td>
   </tr>
   <tr>
-    <td width="270"><img src="docs/icons/merge.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Merge, Reorder &amp; Folders</strong></td>
-    <td>Combine multiple documents into one, inspect all pages in a grid overview, rotate 90 or 180 degrees, apply print-ready filters, and organize with folders.</td>
+    <td width="270"><img src="docs/icons/share-in.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>System Share Target</strong></td>
+    <td>Share images or PDFs directly into Frscan from WhatsApp, Telegram, or Gallery to crop, compress, redact, or watermark immediately.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/redact.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Permanent Redact &amp; Blur</strong></td>
+    <td>Draw solid blackout or mosaic pixelation boxes over sensitive numbers or addresses, permanently baked into exported images and PDFs.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/book-split.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Book Spread Split (RTL / LTR)</strong></td>
+    <td>Split a two-page book photo along a draggable divider into two separate pages ordered right-to-left (Arabic) or left-to-right (English).</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/merge.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Merge, Split &amp; Selective Export</strong></td>
+    <td>Combine documents, select specific pages from the grid overview to export or extract into a new document, and organize with folders.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/lock.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Biometric App Lock</strong></td>
@@ -78,6 +90,7 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   - `MinimalPdfWriter`: pure-Kotlin PDF 1.4 JPEG pass-through writer (`/DCTDecode`, exact byte-offset `xref`)
   - `AutoDocumentDetector`: Sobel gradient + background-contrast corner estimator
   - `PerspectiveCropEngine`: 4-point warp via `android.graphics.Matrix.setPolyToPoly`
+  - `RedactEngine` &amp; `BookSplitEngine`: irreversible blackout/mosaic redaction and RTL/LTR spread splitting
   - `ImageFilterEngine`: non-destructive `ColorMatrix` filters (Original, Enhanced, B&W Crisp, Grayscale)
   - `PdfImportEngine`: local page rendering via `android.graphics.pdf.PdfRenderer`
   - `UpdateChecker` &amp; `ReleaseNotesParser`: dynamic SemVer + Markdown release notes parser for GitHub Releases

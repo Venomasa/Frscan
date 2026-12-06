@@ -11,6 +11,7 @@ import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.data.storage.StorageStats
 import com.frscan.app.engine.IdCardComposer
 import com.frscan.app.engine.NormalizedQuad
+import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.PageFilterType
 import com.frscan.app.engine.PdfImportEngine
 import kotlinx.coroutines.Dispatchers
@@ -388,6 +389,81 @@ class DocumentRepository(
         val now = System.currentTimeMillis()
         pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now))
         documentDao.touch(page.documentId, now)
+    }
+
+    suspend fun redactPage(pageId: Long, regions: List<NormalizedRect>) = withContext(Dispatchers.IO) {
+        val page = pageDao.getById(pageId) ?: return@withContext
+        storage.applyRedactionsToPage(page, regions)
+        val now = System.currentTimeMillis()
+        pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now))
+        documentDao.touch(page.documentId, now)
+    }
+
+    suspend fun splitPageIntoTwo(
+        pageId: Long,
+        splitRatio: Float,
+        rtlOrder: Boolean
+    ) = withContext(Dispatchers.IO) {
+        val page = pageDao.getById(pageId) ?: return@withContext
+        val secondFiles = storage.splitPageIntoTwoFiles(
+            docId = page.documentId,
+            page = page,
+            splitRatio = splitRatio,
+            rtlOrder = rtlOrder
+        ) ?: return@withContext
+
+        val now = System.currentTimeMillis()
+        pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now))
+        val secondPage = PageEntity(
+            documentId = page.documentId,
+            pageIndex = page.pageIndex + 1,
+            originalPath = secondFiles.originalPath,
+            processedPath = secondFiles.processedPath,
+            thumbPath = secondFiles.thumbPath,
+            filterType = page.filterType,
+            rotationDegrees = 0,
+            updatedAt = now
+        )
+        pageDao.insertPageAfter(page.documentId, page.pageIndex, secondPage)
+        documentDao.touch(page.documentId, now)
+    }
+
+    suspend fun extractPagesToNewDocument(
+        sourceDocId: Long,
+        selectedPageIds: Set<Long>,
+        newTitle: String
+    ): Long? = withContext(Dispatchers.IO) {
+        if (selectedPageIds.isEmpty()) return@withContext null
+        val sourceDoc = documentDao.getById(sourceDocId)
+        val orderedSelected = pageDao.getPages(sourceDocId).filter { it.id in selectedPageIds }
+        if (orderedSelected.isEmpty()) return@withContext null
+
+        val now = System.currentTimeMillis()
+        val newDocId = documentDao.insert(
+            DocumentEntity(
+                title = newTitle.trim().ifEmpty { "Extract" },
+                folderId = sourceDoc?.folderId,
+                createdAt = now,
+                updatedAt = now,
+                isIdCard = false
+            )
+        )
+
+        val newPages = orderedSelected.mapIndexed { idx, srcPage ->
+            val copied = storage.copyPageFilesToDoc(newDocId, srcPage)
+            PageEntity(
+                documentId = newDocId,
+                pageIndex = idx,
+                originalPath = copied.originalPath,
+                processedPath = copied.processedPath,
+                thumbPath = copied.thumbPath,
+                filterType = srcPage.filterType,
+                rotationDegrees = srcPage.rotationDegrees,
+                updatedAt = now
+            )
+        }
+        pageDao.insertAll(newPages)
+        newDocId
     }
 
     suspend fun swapPage(docId: Long, fromIndex: Int, toIndex: Int) = withContext(Dispatchers.IO) {

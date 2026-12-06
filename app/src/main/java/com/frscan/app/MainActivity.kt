@@ -2,6 +2,8 @@ package com.frscan.app
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -42,6 +44,11 @@ import com.frscan.app.ui.FrscanNavHost
 import com.frscan.app.ui.theme.FrscanTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 
+sealed interface IncomingSharePayload {
+    data class Images(val uris: List<Uri>) : IncomingSharePayload
+    data class Pdf(val uri: Uri) : IncomingSharePayload
+}
+
 class MainActivity : FragmentActivity() {
 
     companion object {
@@ -51,6 +58,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private val pendingShortcutAction = MutableStateFlow<String?>(null)
+    private val pendingSharePayload = MutableStateFlow<IncomingSharePayload?>(null)
     private var isLocked by mutableStateOf(false)
     private var backgroundedAtMs: Long = 0L
 
@@ -61,7 +69,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        captureShortcutAction(intent)
+        captureIncomingIntent(intent)
 
         val container = (application as FrscanApp).container
         if (savedInstanceState == null && container.prefsState.value.biometricLockEnabled) {
@@ -71,6 +79,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             val prefs by container.prefsState.collectAsState()
             val shortcutAction by pendingShortcutAction.collectAsState()
+            val sharePayload by pendingSharePayload.collectAsState()
             val isDark = when (prefs.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
@@ -145,7 +154,9 @@ class MainActivity : FragmentActivity() {
                         FrscanNavHost(
                             container = container,
                             pendingShortcutAction = shortcutAction,
-                            onConsumeShortcut = { pendingShortcutAction.value = null }
+                            onConsumeShortcut = { pendingShortcutAction.value = null },
+                            pendingSharePayload = sharePayload,
+                            onConsumeShare = { pendingSharePayload.value = null }
                         )
                     }
                 }
@@ -156,7 +167,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        captureShortcutAction(intent)
+        captureIncomingIntent(intent)
     }
 
     override fun onStop() {
@@ -175,11 +186,67 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun captureShortcutAction(intent: Intent?) {
-        val action = intent?.action
+    private fun captureIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action
         if (action == ACTION_QUICK_SCAN || action == ACTION_QUICK_ID_CARD) {
             pendingShortcutAction.value = action
             intent.action = null
+            return
+        }
+
+        when (action) {
+            Intent.ACTION_SEND -> {
+                val streamUri = readStreamUri(intent)
+                if (streamUri != null) {
+                    val mime = intent.type.orEmpty()
+                    if (mime.equals("application/pdf", ignoreCase = true) ||
+                        contentResolver.getType(streamUri)?.equals("application/pdf", ignoreCase = true) == true
+                    ) {
+                        pendingSharePayload.value = IncomingSharePayload.Pdf(streamUri)
+                    } else {
+                        pendingSharePayload.value = IncomingSharePayload.Images(listOf(streamUri))
+                    }
+                    intent.action = null
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = readStreamUris(intent)
+                if (uris.isNotEmpty()) {
+                    pendingSharePayload.value = IncomingSharePayload.Images(uris)
+                    intent.action = null
+                }
+            }
+            Intent.ACTION_VIEW -> {
+                val dataUri = intent.data
+                if (dataUri != null) {
+                    val mime = intent.type ?: contentResolver.getType(dataUri).orEmpty()
+                    if (mime.equals("application/pdf", ignoreCase = true) ||
+                        dataUri.toString().endsWith(".pdf", ignoreCase = true)
+                    ) {
+                        pendingSharePayload.value = IncomingSharePayload.Pdf(dataUri)
+                        intent.action = null
+                    }
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readStreamUri(intent: Intent): Uri? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readStreamUris(intent: Intent): List<Uri> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+        } else {
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
         }
     }
 
@@ -193,7 +260,7 @@ class MainActivity : FragmentActivity() {
             title = getString(R.string.biometric_prompt_title),
             subtitle = getString(R.string.biometric_prompt_subtitle),
             onSuccess = { isLocked = false },
-            onError = { /* Keep lock screen visible so user can tap Unlock */ }
+            onError = { /* Keep lock screen visible */ }
         )
     }
 }
