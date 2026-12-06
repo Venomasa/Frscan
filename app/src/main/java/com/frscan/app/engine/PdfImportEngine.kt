@@ -15,6 +15,7 @@ import java.io.FileOutputStream
 import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 data class ImportedPdfData(
     val title: String,
@@ -26,9 +27,33 @@ class PdfImportEngine(
     private val storage: ScanFileStorage
 ) {
 
+    companion object {
+        const val TARGET_LONG_EDGE_PX = 3508f
+        const val MAX_RENDER_PIXELS = 10_000_000L
+
+        /**
+         * Computes high-DPI render dimensions (~300 DPI for A4) capped safely by pixel budget.
+         */
+        fun computeRenderDimensions(pageWidthPt: Int, pageHeightPt: Int): Pair<Int, Int> {
+            val safeW = max(1, pageWidthPt)
+            val safeH = max(1, pageHeightPt)
+            val longPt = max(safeW, safeH).toFloat()
+            val baseScale = (TARGET_LONG_EDGE_PX / longPt).coerceIn(2.0f, 4.5f)
+            var w = (safeW * baseScale).roundToInt().coerceAtLeast(100)
+            var h = (safeH * baseScale).roundToInt().coerceAtLeast(100)
+            val totalPixels = w.toLong() * h.toLong()
+            if (totalPixels > MAX_RENDER_PIXELS) {
+                val downscale = sqrt(MAX_RENDER_PIXELS.toDouble() / totalPixels.toDouble())
+                w = (w * downscale).roundToInt().coerceAtLeast(100)
+                h = (h * downscale).roundToInt().coerceAtLeast(100)
+            }
+            return w to h
+        }
+    }
+
     /**
      * Renders up to 50 pages of an existing PDF URI into temporary JPEGs one page at a time
-     * using Android's built-in PdfRenderer (0 MB extra dependencies).
+     * using Android's built-in PdfRenderer in print mode for sharp vector/SVG output.
      */
     suspend fun renderPdfPages(pdfUri: Uri): ImportedPdfData? = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
@@ -44,26 +69,22 @@ class PdfImportEngine(
                 val pageCount = renderer.pageCount.coerceAtMost(50)
                 if (pageCount <= 0) return@withContext null
 
-                val maxTargetDim = 1800f
                 for (i in 0 until pageCount) {
                     val page = renderer.openPage(i)
                     try {
-                        val scale = (maxTargetDim / max(page.width, page.height).toFloat())
-                            .coerceIn(1.0f, 3.0f)
-                        val w = (page.width * scale).roundToInt().coerceAtLeast(100)
-                        val h = (page.height * scale).roundToInt().coerceAtLeast(100)
+                        val (w, h) = computeRenderDimensions(page.width, page.height)
 
                         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                         try {
                             Canvas(bmp).drawColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
 
                             val tempFile = File(
                                 storage.cameraTempDir,
                                 "pdf_p${i}_${UUID.randomUUID().toString().take(8)}.jpg"
                             )
                             FileOutputStream(tempFile).use { out ->
-                                bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 98, out)
                             }
                             outFiles += tempFile
                         } finally {

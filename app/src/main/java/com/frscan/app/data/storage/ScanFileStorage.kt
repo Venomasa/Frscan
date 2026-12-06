@@ -43,6 +43,8 @@ data class PreparedCropSource(
 class ScanFileStorage(private val context: Context) {
 
     companion object {
+        private const val MAX_STORAGE_DIMENSION = 3600
+
         /**
          * Pure-Kotlin helper (unit-tested):
          * When [lockPortrait] is true (e.g., Direct Camera held flat above a desk), prevents
@@ -70,14 +72,14 @@ class ScanFileStorage(private val context: Context) {
     ): PreparedCropSource? = withContext(Dispatchers.IO) {
         val decoded = decodeUriSafely(
             uri = sourceUri,
-            maxDimension = 2800,
+            maxDimension = MAX_STORAGE_DIMENSION,
             applyExif = true,
             lockPortrait = lockPortrait
         ) ?: return@withContext null
 
         val tempFile = File(cameraTempDir, "crop_src_${UUID.randomUUID().toString().take(10)}.jpg")
         try {
-            writeJpeg(decoded, tempFile, quality = 94)
+            writeJpeg(decoded, tempFile, quality = 96)
             val quad = AutoDocumentDetector.detectDocumentQuad(decoded) ?: NormalizedQuad()
             PreparedCropSource(tempFile = tempFile, detectedQuad = quad)
         } finally {
@@ -97,7 +99,7 @@ class ScanFileStorage(private val context: Context) {
         val procFile = File(dir, "proc_$token.jpg")
         val thumbFile = File(dir, "thumb_$token.jpg")
 
-        val decoded = decodeFileSafely(sourceFile, maxDimension = 2800) ?: return@withContext null
+        val decoded = decodeFileSafely(sourceFile, maxDimension = MAX_STORAGE_DIMENSION) ?: return@withContext null
         val cropped = try {
             PerspectiveCropEngine.warpCrop(decoded, quad)
         } finally {
@@ -106,14 +108,14 @@ class ScanFileStorage(private val context: Context) {
 
         val targetFilter = if (applyEnhancedFilter) PageFilterType.ENHANCED else PageFilterType.ORIGINAL
         try {
-            writeJpeg(cropped, origFile, quality = 92)
+            writeJpeg(cropped, origFile, quality = 96)
             if (targetFilter == PageFilterType.ORIGINAL) {
-                writeJpeg(cropped, procFile, quality = 90)
+                origFile.copyTo(procFile, overwrite = true)
                 writeThumbnail(cropped, thumbFile)
             } else {
                 val enhanced = ImageFilterEngine.processBitmap(cropped, targetFilter, 0)
                 try {
-                    writeJpeg(enhanced, procFile, quality = 90)
+                    writeJpeg(enhanced, procFile, quality = 95)
                     writeThumbnail(enhanced, thumbFile)
                 } finally {
                     enhanced.recycle()
@@ -146,7 +148,7 @@ class ScanFileStorage(private val context: Context) {
 
         val decoded = decodeUriSafely(
             uri = sourceUri,
-            maxDimension = 2800,
+            maxDimension = MAX_STORAGE_DIMENSION,
             applyExif = applyExif,
             lockPortrait = lockPortrait
         ) ?: return@withContext null
@@ -169,14 +171,14 @@ class ScanFileStorage(private val context: Context) {
         val targetFilter = if (autoEnhance) PageFilterType.ENHANCED else PageFilterType.ORIGINAL
 
         try {
-            writeJpeg(baseBitmap, origFile, quality = 92)
+            writeJpeg(baseBitmap, origFile, quality = 96)
             if (targetFilter == PageFilterType.ORIGINAL) {
-                writeJpeg(baseBitmap, procFile, quality = 90)
+                origFile.copyTo(procFile, overwrite = true)
                 writeThumbnail(baseBitmap, thumbFile)
             } else {
                 val enhanced = ImageFilterEngine.processBitmap(baseBitmap, targetFilter, 0)
                 try {
-                    writeJpeg(enhanced, procFile, quality = 90)
+                    writeJpeg(enhanced, procFile, quality = 95)
                     writeThumbnail(enhanced, thumbFile)
                 } finally {
                     enhanced.recycle()
@@ -197,7 +199,8 @@ class ScanFileStorage(private val context: Context) {
     suspend fun importFileToPageFiles(
         docId: Long,
         sourceFile: File,
-        filterType: PageFilterType = PageFilterType.ORIGINAL
+        filterType: PageFilterType = PageFilterType.ORIGINAL,
+        preserveSourceJpeg: Boolean = false
     ): PageFileSet? = withContext(Dispatchers.IO) {
         val dir = docDir(docId)
         val token = UUID.randomUUID().toString().take(12)
@@ -205,13 +208,26 @@ class ScanFileStorage(private val context: Context) {
         val procFile = File(dir, "proc_$token.jpg")
         val thumbFile = File(dir, "thumb_$token.jpg")
 
-        val decoded = decodeFileSafely(sourceFile, maxDimension = 2800) ?: return@withContext null
-        try {
-            writeJpeg(decoded, origFile, quality = 92)
-            writeJpeg(decoded, procFile, quality = 90)
-            writeThumbnail(decoded, thumbFile)
-        } finally {
-            decoded.recycle()
+        if (preserveSourceJpeg && sourceFile.exists()) {
+            sourceFile.copyTo(origFile, overwrite = true)
+            sourceFile.copyTo(procFile, overwrite = true)
+            val thumbSource = decodeFileSafely(sourceFile, maxDimension = 420)
+                ?: return@withContext null
+            try {
+                writeThumbnail(thumbSource, thumbFile)
+            } finally {
+                thumbSource.recycle()
+            }
+        } else {
+            val decoded = decodeFileSafely(sourceFile, maxDimension = MAX_STORAGE_DIMENSION)
+                ?: return@withContext null
+            try {
+                writeJpeg(decoded, origFile, quality = 96)
+                origFile.copyTo(procFile, overwrite = true)
+                writeThumbnail(decoded, thumbFile)
+            } finally {
+                decoded.recycle()
+            }
         }
 
         PageFileSet(
@@ -249,7 +265,7 @@ class ScanFileStorage(private val context: Context) {
         rotationDegrees: Int
     ) = withContext(Dispatchers.IO) {
         val origFile = File(originalPath)
-        val source = decodeFileSafely(origFile, maxDimension = 2800) ?: return@withContext
+        val source = decodeFileSafely(origFile, maxDimension = MAX_STORAGE_DIMENSION) ?: return@withContext
         val processed = try {
             ImageFilterEngine.processBitmap(source, filterType, rotationDegrees)
         } finally {
@@ -257,7 +273,7 @@ class ScanFileStorage(private val context: Context) {
         }
 
         try {
-            writeJpeg(processed, File(processedPath), quality = 90)
+            writeJpeg(processed, File(processedPath), quality = 95)
             writeThumbnail(processed, File(thumbPath))
         } finally {
             processed.recycle()
@@ -269,7 +285,7 @@ class ScanFileStorage(private val context: Context) {
         quad: NormalizedQuad
     ) = withContext(Dispatchers.IO) {
         val origFile = File(page.originalPath)
-        val source = decodeFileSafely(origFile, maxDimension = 2800) ?: return@withContext
+        val source = decodeFileSafely(origFile, maxDimension = MAX_STORAGE_DIMENSION) ?: return@withContext
 
         val oriented = try {
             if (page.rotationDegrees % 360 != 0) {
@@ -290,14 +306,14 @@ class ScanFileStorage(private val context: Context) {
         }
 
         try {
-            writeJpeg(cropped, origFile, quality = 92)
+            writeJpeg(cropped, origFile, quality = 96)
             val filtered = ImageFilterEngine.processBitmap(
                 cropped,
                 PageFilterType.fromString(page.filterType),
                 rotationDegrees = 0
             )
             try {
-                writeJpeg(filtered, File(page.processedPath), quality = 90)
+                writeJpeg(filtered, File(page.processedPath), quality = 95)
                 writeThumbnail(filtered, File(page.thumbPath))
             } finally {
                 filtered.recycle()
@@ -312,7 +328,7 @@ class ScanFileStorage(private val context: Context) {
         regions: List<NormalizedRect>
     ) = withContext(Dispatchers.IO) {
         val origFile = File(page.originalPath)
-        val source = decodeFileSafely(origFile, maxDimension = 2800) ?: return@withContext
+        val source = decodeFileSafely(origFile, maxDimension = MAX_STORAGE_DIMENSION) ?: return@withContext
 
         val oriented = try {
             if (page.rotationDegrees % 360 != 0) {
@@ -333,14 +349,14 @@ class ScanFileStorage(private val context: Context) {
         }
 
         try {
-            writeJpeg(redacted, origFile, quality = 92)
+            writeJpeg(redacted, origFile, quality = 96)
             val filtered = ImageFilterEngine.processBitmap(
                 redacted,
                 PageFilterType.fromString(page.filterType),
                 rotationDegrees = 0
             )
             try {
-                writeJpeg(filtered, File(page.processedPath), quality = 90)
+                writeJpeg(filtered, File(page.processedPath), quality = 95)
                 writeThumbnail(filtered, File(page.thumbPath))
             } finally {
                 filtered.recycle()
@@ -361,7 +377,7 @@ class ScanFileStorage(private val context: Context) {
         rtlOrder: Boolean
     ): PageFileSet? = withContext(Dispatchers.IO) {
         val origFile = File(page.originalPath)
-        val source = decodeFileSafely(origFile, maxDimension = 2800) ?: return@withContext null
+        val source = decodeFileSafely(origFile, maxDimension = MAX_STORAGE_DIMENSION) ?: return@withContext null
 
         val oriented = try {
             if (page.rotationDegrees % 360 != 0) {
@@ -385,10 +401,10 @@ class ScanFileStorage(private val context: Context) {
 
         try {
             // 1. Overwrite existing page with first half
-            writeJpeg(firstBmp, origFile, quality = 92)
+            writeJpeg(firstBmp, origFile, quality = 96)
             val firstProcessed = ImageFilterEngine.processBitmap(firstBmp, filter, 0)
             try {
-                writeJpeg(firstProcessed, File(page.processedPath), quality = 90)
+                writeJpeg(firstProcessed, File(page.processedPath), quality = 95)
                 writeThumbnail(firstProcessed, File(page.thumbPath))
             } finally {
                 firstProcessed.recycle()
@@ -401,10 +417,10 @@ class ScanFileStorage(private val context: Context) {
             val secondProc = File(dir, "proc_$token.jpg")
             val secondThumb = File(dir, "thumb_$token.jpg")
 
-            writeJpeg(secondBmp, secondOrig, quality = 92)
+            writeJpeg(secondBmp, secondOrig, quality = 96)
             val secondProcessed = ImageFilterEngine.processBitmap(secondBmp, filter, 0)
             try {
-                writeJpeg(secondProcessed, secondProc, quality = 90)
+                writeJpeg(secondProcessed, secondProc, quality = 95)
                 writeThumbnail(secondProcessed, secondThumb)
             } finally {
                 secondProcessed.recycle()

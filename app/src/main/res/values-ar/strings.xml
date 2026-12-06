@@ -85,6 +85,10 @@
 
     <!-- Export & Compression -->
     <string name="export_title">تصدير المستند</string>
+    <string name="export_current_page">تصدير الصفحة</string>
+    <string name="export_scope_label">الصفحات</string>
+    <string name="export_scope_all">كل الصفحات (%d)</string>
+    <string name="export_scope_current">الصفحة الحالية (%d)</string>
     <string name="format_label">الصيغة</string>
     <string name="format_pdf">ملف PDF</string>
     <string name="format_jpg">صور JPG</string>

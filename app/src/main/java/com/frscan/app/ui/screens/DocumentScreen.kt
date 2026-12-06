@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HideSource
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Rotate90DegreesCw
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
@@ -108,6 +109,7 @@ import com.frscan.app.data.db.PageEntity
 import com.frscan.app.data.prefs.ScannerMode
 import com.frscan.app.data.prefs.UserPrefsState
 import com.frscan.app.data.storage.ScanFileStorage
+import com.frscan.app.engine.ExportFormat
 import com.frscan.app.engine.PageFilterType
 import com.frscan.app.engine.ScannerLauncher
 import com.frscan.app.ui.components.BookSplitDialog
@@ -150,6 +152,8 @@ fun DocumentScreen(
     var showFilterStrip by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var exportCurrentPageDefault by remember { mutableStateOf(false) }
+    var exportFormatDefault by remember { mutableStateOf(ExportFormat.PDF) }
     var deletePageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var cropPageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var redactPageTarget by remember { mutableStateOf<PageEntity?>(null) }
@@ -358,6 +362,8 @@ fun DocumentScreen(
                         Button(
                             onClick = {
                                 exportPagesOverride = null
+                                exportCurrentPageDefault = false
+                                exportFormatDefault = ExportFormat.PDF
                                 showExportSheet = true
                             },
                             enabled = pages.isNotEmpty(),
@@ -400,6 +406,8 @@ fun DocumentScreen(
                                 val chosen = pages.filter { it.id in selectedPageIds }
                                 if (chosen.isNotEmpty()) {
                                     exportPagesOverride = chosen
+                                    exportCurrentPageDefault = false
+                                    exportFormatDefault = ExportFormat.PDF
                                     showExportSheet = true
                                 }
                             },
@@ -600,6 +608,21 @@ fun DocumentScreen(
                                     enabled = !isProcessing,
                                     onClick = { splitPageTarget = currentPage }
                                 )
+                            }
+                            if (pages.size > 1) {
+                                item {
+                                    EditorDockButton(
+                                        icon = Icons.Default.Image,
+                                        label = stringResource(R.string.export_current_page),
+                                        enabled = !isProcessing,
+                                        onClick = {
+                                            exportPagesOverride = null
+                                            exportCurrentPageDefault = true
+                                            exportFormatDefault = ExportFormat.JPG
+                                            showExportSheet = true
+                                        }
+                                    )
+                                }
                             }
                             item {
                                 EditorDockButton(
@@ -849,6 +872,7 @@ fun DocumentScreen(
 
     if (showExportSheet && document != null) {
         val pagesToExport = exportPagesOverride ?: pages
+        val allowCurrentPageToggle = exportPagesOverride == null && !showOverviewGrid && currentPage != null
         ExportSheet(
             title = document!!.title,
             pages = pagesToExport,
@@ -858,11 +882,17 @@ fun DocumentScreen(
             onDismiss = {
                 showExportSheet = false
                 exportPagesOverride = null
+                exportCurrentPageDefault = false
+                exportFormatDefault = ExportFormat.PDF
             },
             onExportRun = { t, p, opts -> viewModel.runExport(t, p, opts) },
             onShowMessage = { msg ->
                 scope.launch { snackbarHostState.showSnackbar(msg) }
-            }
+            },
+            currentPage = if (allowCurrentPageToggle) currentPage else null,
+            currentPageNumber = if (allowCurrentPageToggle) pagerState.currentPage + 1 else null,
+            initialCurrentPageOnly = allowCurrentPageToggle && exportCurrentPageDefault,
+            initialFormat = exportFormatDefault
         )
     }
 

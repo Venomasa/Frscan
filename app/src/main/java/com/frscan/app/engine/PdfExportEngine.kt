@@ -90,6 +90,18 @@ class PdfExportEngine(
             return cleaned.ifBlank { fallback }
         }
 
+        fun shouldPassThroughOriginal(options: ExportOptions): Boolean {
+            return options.preset == CompressionPreset.ORIGINAL &&
+                (!options.watermarkEnabled || options.watermarkText.isBlank())
+        }
+
+        fun isJpegHeader(bytes: ByteArray): Boolean {
+            return bytes.size >= 3 &&
+                (bytes[0].toInt() and 0xFF) == 0xFF &&
+                (bytes[1].toInt() and 0xFF) == 0xD8 &&
+                (bytes[2].toInt() and 0xFF) == 0xFF
+        }
+
         fun formatBytes(bytes: Long): String {
             return when {
                 bytes < 1024 -> "$bytes B"
@@ -187,10 +199,13 @@ class PdfExportEngine(
         val file = File(page.processedPath)
 
         if (perPageBudget == null) {
+            if (shouldPassThroughOriginal(options)) {
+                readOriginalJpegVerbatim(file)?.let { return it }
+            }
             val step = if (options.preset == CompressionPreset.ORIGINAL) {
-                CompressionStep(maxDim = 2400, jpegQuality = 88)
+                CompressionStep(maxDim = 3600, jpegQuality = 96)
             } else {
-                CompressionStep(maxDim = 1650, jpegQuality = 75)
+                CompressionStep(maxDim = 1800, jpegQuality = 80)
             }
             return renderStep(file, step, options)
         }
@@ -204,6 +219,20 @@ class PdfExportEngine(
             }
         }
         return best ?: renderStep(file, COMPRESSION_LADDER.last(), options)
+    }
+
+    private fun readOriginalJpegVerbatim(file: File): PdfJpegPage? {
+        if (!file.exists()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+        if (!isJpegHeader(bytes)) return null
+        return PdfJpegPage(
+            jpegBytes = bytes,
+            pixelWidth = bounds.outWidth,
+            pixelHeight = bounds.outHeight
+        )
     }
 
     private fun renderStep(

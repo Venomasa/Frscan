@@ -181,7 +181,12 @@ class DocumentRepository(
         val pages = mutableListOf<PageEntity>()
         try {
             for (tempFile in imported.pageFiles) {
-                val files = storage.importFileToPageFiles(docId, tempFile, PageFilterType.ORIGINAL)
+                val files = storage.importFileToPageFiles(
+                    docId = docId,
+                    sourceFile = tempFile,
+                    filterType = PageFilterType.ORIGINAL,
+                    preserveSourceJpeg = true
+                )
                 if (files != null) {
                     pages += PageEntity(
                         documentId = docId,

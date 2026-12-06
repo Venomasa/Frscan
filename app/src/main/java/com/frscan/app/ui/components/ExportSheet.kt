@@ -68,13 +68,32 @@ fun ExportSheet(
     exportEngine: PdfExportEngine,
     onDismiss: () -> Unit,
     onExportRun: suspend (String, List<PageEntity>, ExportOptions) -> ExportResult,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    currentPage: PageEntity? = null,
+    currentPageNumber: Int? = null,
+    initialCurrentPageOnly: Boolean = false,
+    initialFormat: ExportFormat = ExportFormat.PDF
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var format by remember { mutableStateOf(ExportFormat.PDF) }
+    val canToggleCurrentPage = currentPage != null && pages.size > 1
+    var exportCurrentPageOnly by remember {
+        mutableStateOf(initialCurrentPageOnly && canToggleCurrentPage)
+    }
+    val effectivePages = if (exportCurrentPageOnly && currentPage != null) {
+        listOf(currentPage)
+    } else {
+        pages
+    }
+    val effectiveTitle = if (exportCurrentPageOnly && currentPageNumber != null) {
+        "${title}_p$currentPageNumber"
+    } else {
+        title
+    }
+
+    var format by remember { mutableStateOf(initialFormat) }
     var pageSizing by remember {
         mutableStateOf(
             if (defaultPageSize == PdfPageSize.AUTO) MinimalPdfWriter.PageSizing.AUTO
@@ -123,6 +142,22 @@ fun ExportSheet(
                 text = stringResource(R.string.export_title),
                 style = MaterialTheme.typography.titleLarge
             )
+
+            if (canToggleCurrentPage) {
+                Text(stringResource(R.string.export_scope_label), style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !exportCurrentPageOnly,
+                        onClick = { exportCurrentPageOnly = false },
+                        label = { Text(stringResource(R.string.export_scope_all, pages.size)) }
+                    )
+                    FilterChip(
+                        selected = exportCurrentPageOnly,
+                        onClick = { exportCurrentPageOnly = true },
+                        label = { Text(stringResource(R.string.export_scope_current, currentPageNumber ?: 1)) }
+                    )
+                }
+            }
 
             // Format
             Text(stringResource(R.string.format_label), style = MaterialTheme.typography.labelLarge)
@@ -271,14 +306,14 @@ fun ExportSheet(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 OutlinedButton(
-                    enabled = !isWorking && pages.isNotEmpty(),
+                    enabled = !isWorking && effectivePages.isNotEmpty(),
                     onClick = {
                         scope.launch {
                             isWorking = true
                             warningText = null
                             statusText = null
                             runCatching {
-                                val result = onExportRun(title, pages, buildOptions())
+                                val result = onExportRun(effectiveTitle, effectivePages, buildOptions())
                                 val saved = exportEngine.saveToDownloads(result)
                                 val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
                                 statusText = context.getString(R.string.export_ready_size, sizeStr)
@@ -304,14 +339,14 @@ fun ExportSheet(
                 }
 
                 Button(
-                    enabled = !isWorking && pages.isNotEmpty(),
+                    enabled = !isWorking && effectivePages.isNotEmpty(),
                     onClick = {
                         scope.launch {
                             isWorking = true
                             warningText = null
                             statusText = null
                             runCatching {
-                                val result = onExportRun(title, pages, buildOptions())
+                                val result = onExportRun(effectiveTitle, effectivePages, buildOptions())
                                 val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
                                 statusText = context.getString(R.string.export_ready_size, sizeStr)
                                 if (result.targetExceededWarning) {

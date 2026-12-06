@@ -1,7 +1,11 @@
 package com.frscan.app
 
 import com.frscan.app.engine.BookSplitEngine
+import com.frscan.app.engine.CompressionPreset
+import com.frscan.app.engine.ExportOptions
 import com.frscan.app.engine.NormalizedRect
+import com.frscan.app.engine.PdfExportEngine
+import com.frscan.app.engine.PdfImportEngine
 import com.frscan.app.engine.RedactStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,5 +60,60 @@ class NewEnginesTest {
         assertEquals(400, ltrFirst.right)
         assertEquals(400, ltrSecond.left)
         assertEquals(2000, ltrSecond.right)
+    }
+
+    @Test
+    fun pdfImportEngine_rendersA4At300DpiWithinPixelBudget() {
+        val (w, h) = PdfImportEngine.computeRenderDimensions(595, 842)
+        assertTrue("Expected >= 2400px width, got $w", w >= 2400)
+        assertTrue("Expected >= 3400px height, got $h", h >= 3400)
+        assertTrue(w.toLong() * h.toLong() <= PdfImportEngine.MAX_RENDER_PIXELS)
+
+        val (sqW, sqH) = PdfImportEngine.computeRenderDimensions(2000, 2000)
+        assertTrue(sqW.toLong() * sqH.toLong() <= PdfImportEngine.MAX_RENDER_PIXELS)
+        assertTrue(sqW >= 100 && sqH >= 100)
+    }
+
+    @Test
+    fun pdfExportEngine_passThroughOriginalAndJpegHeaderDetection() {
+        assertTrue(
+            PdfExportEngine.shouldPassThroughOriginal(
+                ExportOptions(preset = CompressionPreset.ORIGINAL, watermarkEnabled = false)
+            )
+        )
+        assertTrue(
+            PdfExportEngine.shouldPassThroughOriginal(
+                ExportOptions(
+                    preset = CompressionPreset.ORIGINAL,
+                    watermarkEnabled = true,
+                    watermarkText = "   "
+                )
+            )
+        )
+        assertFalse(
+            PdfExportEngine.shouldPassThroughOriginal(
+                ExportOptions(
+                    preset = CompressionPreset.ORIGINAL,
+                    watermarkEnabled = true,
+                    watermarkText = "CONFIDENTIAL"
+                )
+            )
+        )
+        assertFalse(
+            PdfExportEngine.shouldPassThroughOriginal(
+                ExportOptions(preset = CompressionPreset.BALANCED)
+            )
+        )
+        assertFalse(
+            PdfExportEngine.shouldPassThroughOriginal(
+                ExportOptions(preset = CompressionPreset.UNDER_1MB)
+            )
+        )
+
+        val validJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val pngHeader = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        assertTrue(PdfExportEngine.isJpegHeader(validJpeg))
+        assertFalse(PdfExportEngine.isJpegHeader(pngHeader))
+        assertFalse(PdfExportEngine.isJpegHeader(byteArrayOf(0xFF.toByte(), 0xD8.toByte())))
     }
 }

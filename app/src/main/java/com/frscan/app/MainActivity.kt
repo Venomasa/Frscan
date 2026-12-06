@@ -213,7 +213,15 @@ class MainActivity : FragmentActivity() {
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = readStreamUris(intent)
                 if (uris.isNotEmpty()) {
-                    pendingSharePayload.value = IncomingSharePayload.Images(uris)
+                    val singlePdf = uris.size == 1 && (
+                        intent.type.orEmpty().equals("application/pdf", ignoreCase = true) ||
+                            contentResolver.getType(uris.first())?.equals("application/pdf", ignoreCase = true) == true
+                        )
+                    pendingSharePayload.value = if (singlePdf) {
+                        IncomingSharePayload.Pdf(uris.first())
+                    } else {
+                        IncomingSharePayload.Images(uris)
+                    }
                     intent.action = null
                 }
             }
@@ -234,20 +242,29 @@ class MainActivity : FragmentActivity() {
 
     @Suppress("DEPRECATION")
     private fun readStreamUri(intent: Intent): Uri? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val extraUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         } else {
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
+        if (extraUri != null) return extraUri
+        return intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
     }
 
     @Suppress("DEPRECATION")
     private fun readStreamUris(intent: Intent): List<Uri> {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val extraUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         } else {
             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
         }
+        if (extraUris.isNotEmpty()) return extraUris
+        val clip = intent.clipData ?: return emptyList()
+        val out = ArrayList<Uri>(clip.itemCount)
+        for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i)?.uri?.let { out.add(it) }
+        }
+        return out
     }
 
     private fun triggerUnlockPrompt() {

@@ -85,6 +85,10 @@
 
     <!-- Export & Compression -->
     <string name="export_title">Export Document</string>
+    <string name="export_current_page">Export page</string>
+    <string name="export_scope_label">Pages</string>
+    <string name="export_scope_all">All pages (%d)</string>
+    <string name="export_scope_current">Current page (%d)</string>
     <string name="format_label">Format</string>
     <string name="format_pdf">PDF</string>
     <string name="format_jpg">JPG Images</string>
