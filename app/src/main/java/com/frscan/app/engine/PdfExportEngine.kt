@@ -1,0 +1,347 @@
+package com.frscan.app.engine
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import com.frscan.app.data.db.PageEntity
+import com.frscan.app.data.storage.ScanFileStorage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+enum class ExportFormat { PDF, JPG }
+
+enum class CompressionPreset {
+    ORIGINAL,
+    BALANCED,
+    UNDER_500KB,
+    UNDER_1MB,
+    UNDER_2MB,
+    CUSTOM_KB
+}
+
+data class ExportOptions(
+    val format: ExportFormat = ExportFormat.PDF,
+    val pageSizing: MinimalPdfWriter.PageSizing = MinimalPdfWriter.PageSizing.A4,
+    val preset: CompressionPreset = CompressionPreset.BALANCED,
+    val customTargetKb: Int = 800,
+    val watermarkEnabled: Boolean = false,
+    val watermarkText: String = "",
+    val watermarkOpacity: Float = 0.22f
+)
+
+data class ExportResult(
+    val files: List<File>,
+    val mimeType: String,
+    val totalBytes: Long,
+    val targetExceededWarning: Boolean = false
+)
+
+data class CompressionStep(val maxDim: Int, val jpegQuality: Int)
+
+class PdfExportEngine(
+    private val context: Context,
+    private val storage: ScanFileStorage
+) {
+
+    companion object {
+        val COMPRESSION_LADDER = listOf(
+            CompressionStep(1650, 78),
+            CompressionStep(1400, 68),
+            CompressionStep(1200, 58),
+            CompressionStep(1024, 48),
+            CompressionStep(880, 38),
+            CompressionStep(760, 30)
+        )
+
+        /**
+         * Pure function (unit-tested): calculates byte budget per page given total target KB.
+         */
+        fun computePerPageBudgetBytes(targetKb: Int, pageCount: Int): Long {
+            val safePages = max(1, pageCount)
+            val totalBudget = max(40L * 1024L, targetKb.toLong() * 1024L)
+            val overhead = MinimalPdfWriter.estimatePdfOverheadBytes(safePages).toLong()
+            val usable = max(16L * 1024L, totalBudget - overhead)
+            return usable / safePages
+        }
+
+        /**
+         * Pure function (unit-tested): sanitizes Arabic or Latin filenames cleanly.
+         */
+        fun sanitizeFileName(raw: String, fallback: String = "Frscan_Document"): String {
+            val cleaned = raw.trim()
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .replace(Regex("_+"), "_")
+                .replace(Regex("\\s+"), " ")
+                .trim('_', '.', ' ')
+                .take(64)
+            return cleaned.ifBlank { fallback }
+        }
+
+        fun formatBytes(bytes: Long): String {
+            return when {
+                bytes < 1024 -> "$bytes B"
+                bytes < 1024 * 1024 -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+                else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+            }
+        }
+    }
+
+    suspend fun exportDocument(
+        title: String,
+        pages: List<PageEntity>,
+        options: ExportOptions
+    ): ExportResult = withContext(Dispatchers.IO) {
+        require(pages.isNotEmpty()) { "Document has no pages" }
+
+        val exportDir = File(storage.exportsCacheDir, "job_${System.currentTimeMillis()}").apply { mkdirs() }
+        val safeName = sanitizeFileName(title)
+
+        val targetKb: Int? = when (options.preset) {
+            CompressionPreset.ORIGINAL -> null
+            CompressionPreset.BALANCED -> null
+            CompressionPreset.UNDER_500KB -> 490
+            CompressionPreset.UNDER_1MB -> 990
+            CompressionPreset.UNDER_2MB -> 1980
+            CompressionPreset.CUSTOM_KB -> options.customTargetKb.coerceAtLeast(80)
+        }
+
+        if (options.format == ExportFormat.JPG) {
+            val jpgFiles = mutableListOf<File>()
+            var totalBytes = 0L
+            val perPageBudget = targetKb?.let { computePerPageBudgetBytes(it, pages.size) }
+
+            pages.forEachIndexed { idx, page ->
+                val outFile = if (pages.size == 1) {
+                    File(exportDir, "$safeName.jpg")
+                } else {
+                    File(exportDir, "${safeName}_p${idx + 1}.jpg")
+                }
+                val encoded = encodePageForExport(
+                    page = page,
+                    options = options,
+                    perPageBudget = perPageBudget
+                )
+                FileOutputStream(outFile).use { it.write(encoded.jpegBytes) }
+                jpgFiles += outFile
+                totalBytes += outFile.length()
+            }
+
+            val exceeded = targetKb != null && totalBytes > targetKb.toLong() * 1024L
+            return@withContext ExportResult(
+                files = jpgFiles,
+                mimeType = "image/jpeg",
+                totalBytes = totalBytes,
+                targetExceededWarning = exceeded
+            )
+        }
+
+        // PDF format: stream pages one at a time, keep compressed JPEG payloads
+        val perPageBudget = targetKb?.let { computePerPageBudgetBytes(it, pages.size) }
+        val pdfPages = ArrayList<PdfJpegPage>(pages.size)
+
+        for (page in pages) {
+            pdfPages += encodePageForExport(
+                page = page,
+                options = options,
+                perPageBudget = perPageBudget
+            )
+        }
+
+        val pdfFile = File(exportDir, "$safeName.pdf")
+        val writtenBytes = FileOutputStream(pdfFile).use { out ->
+            MinimalPdfWriter.writePdf(
+                output = out,
+                pages = pdfPages,
+                pageSizing = options.pageSizing,
+                title = safeName
+            )
+        }
+
+        val exceeded = targetKb != null && writtenBytes > targetKb.toLong() * 1024L
+        ExportResult(
+            files = listOf(pdfFile),
+            mimeType = "application/pdf",
+            totalBytes = writtenBytes,
+            targetExceededWarning = exceeded
+        )
+    }
+
+    private fun encodePageForExport(
+        page: PageEntity,
+        options: ExportOptions,
+        perPageBudget: Long?
+    ): PdfJpegPage {
+        val file = File(page.processedPath)
+
+        if (perPageBudget == null) {
+            val step = if (options.preset == CompressionPreset.ORIGINAL) {
+                CompressionStep(maxDim = 2400, jpegQuality = 88)
+            } else {
+                CompressionStep(maxDim = 1650, jpegQuality = 75)
+            }
+            return renderStep(file, step, options)
+        }
+
+        var best: PdfJpegPage? = null
+        for (step in COMPRESSION_LADDER) {
+            val candidate = renderStep(file, step, options)
+            best = candidate
+            if (candidate.jpegBytes.size <= perPageBudget) {
+                return candidate
+            }
+        }
+        return best ?: renderStep(file, COMPRESSION_LADDER.last(), options)
+    }
+
+    private fun renderStep(
+        file: File,
+        step: CompressionStep,
+        options: ExportOptions
+    ): PdfJpegPage {
+        val decoded = decodeSampled(file, step.maxDim)
+            ?: throw IllegalStateException("Missing page image: ${file.name}")
+
+        val scaled = scaleDownIfNeeded(decoded, step.maxDim)
+        val finalBitmap = if (options.watermarkEnabled && options.watermarkText.isNotBlank()) {
+            val mutable = if (scaled.isMutable) scaled else {
+                val copy = scaled.copy(Bitmap.Config.ARGB_8888, true)
+                scaled.recycle()
+                copy
+            }
+            WatermarkRenderer.applyWatermarkInPlace(
+                bitmap = mutable,
+                text = options.watermarkText,
+                opacityFraction = options.watermarkOpacity
+            )
+            mutable
+        } else {
+            scaled
+        }
+
+        try {
+            val baos = ByteArrayOutputStream(64 * 1024)
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, step.jpegQuality, baos)
+            return PdfJpegPage(
+                jpegBytes = baos.toByteArray(),
+                pixelWidth = finalBitmap.width,
+                pixelHeight = finalBitmap.height
+            )
+        } finally {
+            finalBitmap.recycle()
+        }
+    }
+
+    fun buildShareIntent(result: ExportResult, chooserTitle: String): Intent {
+        val authority = "${context.packageName}.fileprovider"
+        val uris = ArrayList<Uri>(result.files.map { file ->
+            FileProvider.getUriForFile(context, authority, file)
+        })
+
+        val baseIntent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = result.mimeType
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = result.mimeType
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            }
+        }
+        baseIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return Intent.createChooser(baseIntent, chooserTitle)
+    }
+
+    suspend fun saveToDownloads(result: ExportResult): List<String> = withContext(Dispatchers.IO) {
+        val savedNames = mutableListOf<String>()
+        for (file in result.files) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                    put(MediaStore.Downloads.MIME_TYPE, result.mimeType)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Frscan")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: continue
+                resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                savedNames += file.name
+            } else {
+                @Suppress("DEPRECATION")
+                val downloadsDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "Frscan"
+                ).apply { mkdirs() }
+                val dest = uniqueFile(downloadsDir, file.name)
+                file.copyTo(dest, overwrite = false)
+                savedNames += dest.name
+            }
+        }
+        savedNames
+    }
+
+    private fun uniqueFile(dir: File, name: String): File {
+        var candidate = File(dir, name)
+        if (!candidate.exists()) return candidate
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "${base}_$counter$ext")
+            counter++
+        }
+        return candidate
+    }
+
+    private fun decodeSampled(file: File, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        var w = bounds.outWidth
+        var h = bounds.outHeight
+        while (w > maxDim * 2 || h > maxDim * 2) {
+            w /= 2
+            h /= 2
+            sample *= 2
+        }
+
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
+
+    private fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {
+        val currentMax = max(bitmap.width, bitmap.height)
+        if (currentMax <= maxDim) return bitmap
+        val ratio = maxDim.toFloat() / currentMax.toFloat()
+        val newW = (bitmap.width * ratio).roundToInt().coerceAtLeast(1)
+        val newH = (bitmap.height * ratio).roundToInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+        if (scaled !== bitmap) bitmap.recycle()
+        return scaled
+    }
+}

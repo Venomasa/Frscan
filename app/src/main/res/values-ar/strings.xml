@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Frscan</string>
+
+    <!-- Navigation & Top Bar -->
+    <string name="search_documents">ابحث في المستندات…</string>
+    <string name="search">بحث</string>
+    <string name="clear">مسح</string>
+    <string name="grid_view">عرض شبكة</string>
+    <string name="list_view">عرض قائمة</string>
+    <string name="settings">الإعدادات</string>
+    <string name="back">رجوع</string>
+    <string name="close">إغلاق</string>
+
+    <!-- Home -->
+    <string name="all_documents">الكل</string>
+    <string name="new_folder">مجلد جديد</string>
+    <string name="folder_name">اسم المجلد</string>
+    <string name="scan_document">مسح مستند</string>
+    <string name="id_card_mode">بطاقة</string>
+    <string name="import_photos">المعرض</string>
+    <string name="empty_title">لا توجد مستندات بعد</string>
+    <string name="empty_subtitle">صوّر أوراقك، فواتيرك، أو بطاقتك الشخصية. كل ملفاتك تبقى على جهازك بخصوصية تامة.</string>
+    <string name="no_search_results">لا توجد مستندات مطابقة</string>
+    <string name="pages_count_one">صفحة واحدة</string>
+    <string name="pages_count_many">%d صفحات</string>
+    <string name="default_scan_title">مستند %s</string>
+    <string name="default_id_card_title">بطاقة %s</string>
+
+    <!-- Actions & Dialogs -->
+    <string name="more_options">خيارات إضافية</string>
+    <string name="rename">إعادة تسمية</string>
+    <string name="rename_document">تغيير اسم المستند</string>
+    <string name="document_title">اسم المستند</string>
+    <string name="move_to_folder">نقل إلى مجلد</string>
+    <string name="no_folder">بدون مجلد</string>
+    <string name="export_share">تصدير ومشاركة</string>
+    <string name="delete">حذف</string>
+    <string name="delete_document_title">حذف المستند؟</string>
+    <string name="delete_document_message">سيتم حذف \"%s\" وكل صفحاته نهائياً من هذا الجهاز.</string>
+    <string name="delete_page_title">حذف هذه الصفحة؟</string>
+    <string name="delete_page_message">سيتم حذف هذه الصفحة نهائياً من المستند.</string>
+    <string name="cancel">إلغاء</string>
+    <string name="save">حفظ</string>
+    <string name="create">إنشاء</string>
+    <string name="apply">تطبيق</string>
+    <string name="reset">إعادة ضبط</string>
+    <string name="confirm">تأكيد</string>
+
+    <!-- Document Viewer & Editor -->
+    <string name="page_indicator">%1$d / %2$d</string>
+    <string name="view_all_pages">كل الصفحات</string>
+    <string name="single_page_view">عرض صفحة</string>
+    <string name="rotate">تدوير</string>
+    <string name="flip_180">قلب 180°</string>
+    <string name="filters">فلتر</string>
+    <string name="manual_crop">قص يدوي</string>
+    <string name="add_page">إضافة</string>
+    <string name="move_left">تقديم الصفحة</string>
+    <string name="move_right">تأخير الصفحة</string>
+    <string name="delete_page">حذف الصفحة</string>
+    <string name="filter_original">أصلي</string>
+    <string name="filter_enhanced">تحسين</string>
+    <string name="filter_bw_crisp">أبيض وأسود</string>
+    <string name="filter_grayscale">رمادي</string>
+    <string name="crop_instruction">اسحب الزوايا الأربع لضبط حدود الصفحة</string>
+    <string name="processing">جارٍ المعالجة…</string>
+
+    <!-- Scanner & Fallback -->
+    <string name="scanner_fallback_notice">الماسح الذكي غير متاح حالياً. اختر الكاميرا أو المعرض كبديل.</string>
+    <string name="use_camera">الكاميرا</string>
+    <string name="use_gallery">المعرض</string>
+    <string name="camera_permission_denied">مطلوب إذن الكاميرا لتصوير المستند.</string>
+    <string name="scan_failed">تعذر قراءة الصورة المختارة.</string>
+
+    <!-- ID Card Mode -->
+    <string name="id_card_sheet_title">وضع البطاقة (وش وضهر)</string>
+    <string name="id_card_sheet_subtitle">يجمع الوجه الأمامي والخلفي في صفحة A4 واحدة جاهزة للطباعة أو الإرسال.</string>
+    <string name="id_front_label">١. الوجه الأمامي</string>
+    <string name="id_back_label">٢. الوجه الخلفي</string>
+    <string name="scan_front">تصوير الوجه</string>
+    <string name="scan_back">تصوير الضهر</string>
+    <string name="retake">إعادة</string>
+    <string name="combine_to_a4">دمج في صفحة A4</string>
+
+    <!-- Export & Compression -->
+    <string name="export_title">تصدير المستند</string>
+    <string name="format_label">الصيغة</string>
+    <string name="format_pdf">ملف PDF</string>
+    <string name="format_jpg">صور JPG</string>
+    <string name="page_size_label">حجم الصفحة</string>
+    <string name="size_a4">A4</string>
+    <string name="size_auto">تلقائي</string>
+    <string name="quality_size_label">الجودة / الحجم المستهدف</string>
+    <string name="preset_original">أصلي</string>
+    <string name="preset_balanced">متوازن</string>
+    <string name="preset_under_500kb">تحت 500 KB</string>
+    <string name="preset_under_1mb">تحت 1 MB</string>
+    <string name="preset_under_2mb">تحت 2 MB</string>
+    <string name="preset_custom">حجم مخصص</string>
+    <string name="custom_kb_hint">الحجم بالكيلوبايت (مثال: 750)</string>
+    <string name="protective_watermark">علامة حماية مائية</string>
+    <string name="protective_watermark_desc">تكرار نص خفيف ومايل على الصفحة لحماية البطاقات والمستندات</string>
+    <string name="watermark_text_label">نص العلامة المائية</string>
+    <string name="watermark_preset_bank">نسخة للتقديم في البنك فقط</string>
+    <string name="watermark_preset_verify">نسخة للمراجعة فقط</string>
+    <string name="watermark_opacity">الوضوح: %d%%</string>
+    <string name="share_action">مشاركة</string>
+    <string name="save_to_downloads">حفظ في التنزيلات</string>
+    <string name="exporting">جارٍ تجهيز الملف…</string>
+    <string name="saved_to_downloads">تم حفظ %1$s (%2$s) في Downloads/Frscan</string>
+    <string name="export_ready_size">الحجم النهائي: %s</string>
+    <string name="target_exceeded_warning">الحجم الفعلي %s — ده أصغر حجم يفضل معاه الكلام مقروء لعدد الصفحات ده.</string>
+    <string name="export_failed">تعذر التصدير. حاول مرة أخرى.</string>
+
+    <!-- Settings -->
+    <string name="appearance_section">المظهر واللغة</string>
+    <string name="language_label">اللغة</string>
+    <string name="lang_system">تلقائي (لغة الجهاز)</string>
+    <string name="lang_arabic">العربية</string>
+    <string name="lang_english">English</string>
+    <string name="theme_label">المظهر</string>
+    <string name="theme_system">تلقائي</string>
+    <string name="theme_light">فاتح</string>
+    <string name="theme_dark">داكن</string>
+    <string name="behavior_section">إعدادات الماسح والـ PDF</string>
+    <string name="auto_open_scanner">فتح الكاميرا عند التشغيل</string>
+    <string name="auto_open_scanner_desc">ابدأ المسح مباشرة بمجرد فتح Frscan</string>
+    <string name="default_pdf_size">حجم صفحة PDF الافتراضي</string>
+    <string name="scanner_mode_label">وضع تصوير المستند</string>
+    <string name="scanner_mode_smart">الماسح الذكي (ML Kit)</string>
+    <string name="scanner_mode_direct">كاميرا مباشرة (بدون قلب تلقائي)</string>
+    <string name="scanner_mode_desc">اختر الكاميرا المباشرة لو الماسح الذكي بيقلب الصفحات 180° — تحفظ اتجاهك الأصلي وتقص الورقة وتظبطها تلقائياً.</string>
+    <string name="storage_section">التخزين</string>
+    <string name="documents_storage">المستندات: %s</string>
+    <string name="temp_cache_storage">الملفات المؤقتة: %s</string>
+    <string name="clear_temp_cache">تنظيف الملفات المؤقتة</string>
+    <string name="cache_cleared">تم تنظيف الملفات المؤقتة</string>
+    <string name="privacy_section">الخصوصية والعمل بدون إنترنت</string>
+    <string name="privacy_statement">Frscan بدون إعلانات، بدون تتبع، بدون تسجيل دخول، وبدون إذن إنترنت أصلاً. كل ملفاتك تبقى 100%% على جهازك.</string>
+    <string name="version_label">الإصدار %s</string>
+
+    <!-- App Shortcuts -->
+    <string name="shortcut_scan_short">مسح</string>
+    <string name="shortcut_scan_long">مسح مستند</string>
+    <string name="shortcut_id_short">بطاقة</string>
+    <string name="shortcut_id_long">تصوير بطاقة</string>
+
+    <!-- Import PDF & Merge -->
+    <string name="import_photos_gallery">صور من المعرض</string>
+    <string name="import_pdf_file">استيراد ملف PDF</string>
+    <string name="pdf_import_failed">تعذر قراءة ملف الـ PDF (ربما يكون محمياً بكلمة سر).</string>
+    <string name="merge_with">دمج مع مستند…</string>
+    <string name="merge_documents_title">دمج المستندات</string>
+    <string name="merge_select_hint">اختر مستنداً أو أكثر لدمجه بعد \"%s\":</string>
+    <string name="merged_title_label">اسم المستند المدمج</string>
+    <string name="merge_action">دمج</string>
+
+    <!-- Biometric App Lock -->
+    <string name="biometric_lock_title">قفل التطبيق بالبصمة / رمز الجهاز</string>
+    <string name="biometric_lock_desc">طلب بصمة أو رمز الشاشة عند فتح Frscan</string>
+    <string name="biometric_prompt_title">فتح Frscan</string>
+    <string name="biometric_prompt_subtitle">أكّد هويتك بالبصمة أو الوجه أو رمز الجهاز</string>
+    <string name="biometric_unlock_button">فتح القفل</string>
+    <string name="biometric_locked_subtitle">مستنداتك محمية</string>
+    <string name="biometric_unavailable">فعّل بصمة أو قفل شاشة في إعدادات الهاتف أولاً.</string>
+
+    <!-- Developer Profile -->
+    <string name="developer_section">المطور</string>
+    <string name="developer_name">أحمد صالح (Ahmed Saleh)</string>
+    <string name="developer_role">مهندس برمجيات وتطبيقات أندرويد</string>
+    <string name="developer_website">الموقع الشخصي</string>
+    <string name="developer_github">GitHub</string>
+    <string name="developer_linkedin">LinkedIn</string>
+</resources>

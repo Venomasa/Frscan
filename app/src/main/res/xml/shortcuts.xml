@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shortcut_scan"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_scan_short"
+        android:shortcutLongLabel="@string/shortcut_scan_long">
+        <intent
+            android:action="com.frscan.app.ACTION_QUICK_SCAN"
+            android:targetPackage="com.frscan.app"
+            android:targetClass="com.frscan.app.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="shortcut_id_card"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_id_short"
+        android:shortcutLongLabel="@string/shortcut_id_long">
+        <intent
+            android:action="com.frscan.app.ACTION_QUICK_ID_CARD"
+            android:targetPackage="com.frscan.app"
+            android:targetClass="com.frscan.app.MainActivity" />
+    </shortcut>
+</shortcuts>

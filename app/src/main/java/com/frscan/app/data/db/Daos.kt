@@ -1,0 +1,105 @@
+package com.frscan.app.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface FolderDao {
+    @Query("SELECT * FROM folders ORDER BY createdAt ASC")
+    fun observeAll(): Flow<List<FolderEntity>>
+
+    @Insert
+    suspend fun insert(folder: FolderEntity): Long
+
+    @Query("DELETE FROM folders WHERE id = :folderId")
+    suspend fun deleteById(folderId: Long)
+}
+
+@Dao
+interface DocumentDao {
+    @Query(
+        """
+        SELECT d.id, d.title, d.folderId, d.createdAt, d.updatedAt, d.isIdCard,
+            (SELECT COUNT(*) FROM pages p WHERE p.documentId = d.id) AS pageCount,
+            (SELECT p.thumbPath FROM pages p WHERE p.documentId = d.id ORDER BY p.pageIndex ASC LIMIT 1) AS coverThumbPath,
+            COALESCE((SELECT p.updatedAt FROM pages p WHERE p.documentId = d.id ORDER BY p.pageIndex ASC LIMIT 1), d.updatedAt) AS coverUpdatedAt
+        FROM documents d
+        WHERE (:folderId IS NULL OR d.folderId = :folderId)
+          AND (:query = '' OR d.title LIKE '%' || :query || '%')
+        ORDER BY d.updatedAt DESC
+        """
+    )
+    fun observeDocuments(folderId: Long?, query: String): Flow<List<DocumentWithMeta>>
+
+    @Query("SELECT * FROM documents WHERE id = :docId LIMIT 1")
+    fun observeById(docId: Long): Flow<DocumentEntity?>
+
+    @Query("SELECT * FROM documents WHERE id = :docId LIMIT 1")
+    suspend fun getById(docId: Long): DocumentEntity?
+
+    @Insert
+    suspend fun insert(document: DocumentEntity): Long
+
+    @Query("UPDATE documents SET title = :title, updatedAt = :updatedAt WHERE id = :docId")
+    suspend fun rename(docId: Long, title: String, updatedAt: Long)
+
+    @Query("UPDATE documents SET folderId = :folderId, updatedAt = :updatedAt WHERE id = :docId")
+    suspend fun moveToFolder(docId: Long, folderId: Long?, updatedAt: Long)
+
+    @Query("UPDATE documents SET updatedAt = :updatedAt WHERE id = :docId")
+    suspend fun touch(docId: Long, updatedAt: Long)
+
+    @Query("DELETE FROM documents WHERE id = :docId")
+    suspend fun deleteById(docId: Long)
+}
+
+@Dao
+interface PageDao {
+    @Query("SELECT * FROM pages WHERE documentId = :docId ORDER BY pageIndex ASC")
+    fun observePages(docId: Long): Flow<List<PageEntity>>
+
+    @Query("SELECT * FROM pages WHERE documentId = :docId ORDER BY pageIndex ASC")
+    suspend fun getPages(docId: Long): List<PageEntity>
+
+    @Query("SELECT * FROM pages WHERE id = :pageId LIMIT 1")
+    suspend fun getById(pageId: Long): PageEntity?
+
+    @Query("SELECT COALESCE(MAX(pageIndex), -1) FROM pages WHERE documentId = :docId")
+    suspend fun getMaxPageIndex(docId: Long): Int
+
+    @Insert
+    suspend fun insertAll(pages: List<PageEntity>)
+
+    @Update
+    suspend fun update(page: PageEntity)
+
+    @Query("DELETE FROM pages WHERE id = :pageId")
+    suspend fun deleteById(pageId: Long)
+
+    @Query("UPDATE pages SET pageIndex = :newIndex WHERE id = :pageId")
+    suspend fun updatePageIndex(pageId: Long, newIndex: Int)
+
+    @Transaction
+    suspend fun deleteAndCompact(docId: Long, pageId: Long) {
+        deleteById(pageId)
+        val remaining = getPages(docId)
+        remaining.forEachIndexed { idx, page ->
+            if (page.pageIndex != idx) {
+                updatePageIndex(page.id, idx)
+            }
+        }
+    }
+
+    @Transaction
+    suspend fun swapPages(docId: Long, indexA: Int, indexB: Int) {
+        val pages = getPages(docId)
+        val first = pages.getOrNull(indexA) ?: return
+        val second = pages.getOrNull(indexB) ?: return
+        updatePageIndex(first.id, second.pageIndex)
+        updatePageIndex(second.id, first.pageIndex)
+    }
+}

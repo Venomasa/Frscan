@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="240" viewBox="0 0 960 240" fill="none">
+  <defs>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1E293B" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="960" height="240" rx="16" fill="#0F172A"/>
+  <rect width="960" height="240" rx="16" fill="url(#grid)" opacity="0.55"/>
+  <rect x="0.5" y="0.5" width="959" height="239" rx="15.5" stroke="#1E293B"/>
+
+  <!-- Geometric App Emblem -->
+  <rect x="72" y="56" width="128" height="128" rx="28" fill="#1E40AF"/>
+  <path d="M110 84 H146 L162 100 V154 C162 156.2 160.2 158 158 158 H110 C107.8 158 106 156.2 106 154 V88 C106 85.8 107.8 84 110 84 Z" fill="#FFFFFF"/>
+  <path d="M146 84 V100 H162 Z" fill="#DBEAFE"/>
+  <rect x="114" y="106" width="24" height="4" rx="2" fill="#93C5FD"/>
+  <rect x="102" y="119" width="64" height="5" rx="2.5" fill="#1E40AF"/>
+  <rect x="114" y="133" width="38" height="4" rx="2" fill="#93C5FD"/>
+  <rect x="114" y="143" width="30" height="4" rx="2" fill="#93C5FD"/>
+
+  <!-- Wordmark & Tagline -->
+  <text x="232" y="108" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="48" font-weight="700" letter-spacing="-0.8">Frscan</text>
+  <text x="234" y="140" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="400">Lightweight, offline-first document scanner for Android</text>
+
+  <!-- Minimal Spec Pills -->
+  <g transform="translate(234, 160)">
+    <rect x="0" y="0" width="110" height="26" rx="6" fill="#1E293B" stroke="#334155"/>
+    <text x="55" y="17" text-anchor="middle" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="500">2.81 MB APK</text>
+
+    <rect x="120" y="0" width="84" height="26" rx="6" fill="#1E293B" stroke="#334155"/>
+    <text x="162" y="17" text-anchor="middle" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="500">No Ads</text>
+
+    <rect x="214" y="0" width="170" height="26" rx="6" fill="#1E293B" stroke="#334155"/>
+    <text x="299" y="17" text-anchor="middle" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="500">Zero Internet Permission</text>
+  </g>
+</svg>

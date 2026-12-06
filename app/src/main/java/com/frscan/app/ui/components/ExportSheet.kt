@@ -1,0 +1,351 @@
+package com.frscan.app.ui.components
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.frscan.app.R
+import com.frscan.app.data.db.PageEntity
+import com.frscan.app.data.prefs.PdfPageSize
+import com.frscan.app.engine.CompressionPreset
+import com.frscan.app.engine.ExportFormat
+import com.frscan.app.engine.ExportOptions
+import com.frscan.app.engine.ExportResult
+import com.frscan.app.engine.MinimalPdfWriter
+import com.frscan.app.engine.PdfExportEngine
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun ExportSheet(
+    title: String,
+    pages: List<PageEntity>,
+    defaultPageSize: PdfPageSize,
+    defaultWatermarkOn: Boolean,
+    exportEngine: PdfExportEngine,
+    onDismiss: () -> Unit,
+    onExportRun: suspend (String, List<PageEntity>, ExportOptions) -> ExportResult,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var format by remember { mutableStateOf(ExportFormat.PDF) }
+    var pageSizing by remember {
+        mutableStateOf(
+            if (defaultPageSize == PdfPageSize.AUTO) MinimalPdfWriter.PageSizing.AUTO
+            else MinimalPdfWriter.PageSizing.A4
+        )
+    }
+    var preset by remember { mutableStateOf(CompressionPreset.BALANCED) }
+    var customKbText by remember { mutableStateOf("800") }
+    var watermarkEnabled by remember { mutableStateOf(defaultWatermarkOn) }
+    val bankPreset = stringResource(R.string.watermark_preset_bank)
+    val verifyPreset = stringResource(R.string.watermark_preset_verify)
+    var watermarkText by remember { mutableStateOf(bankPreset) }
+    var watermarkOpacity by remember { mutableFloatStateOf(0.22f) }
+
+    var isWorking by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var warningText by remember { mutableStateOf<String?>(null) }
+
+    fun buildOptions(): ExportOptions {
+        val customKb = customKbText.toIntOrNull()?.coerceIn(80, 50_000) ?: 800
+        return ExportOptions(
+            format = format,
+            pageSizing = pageSizing,
+            preset = preset,
+            customTargetKb = customKb,
+            watermarkEnabled = watermarkEnabled,
+            watermarkText = watermarkText,
+            watermarkOpacity = watermarkOpacity
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isWorking) onDismiss() },
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.export_title),
+                style = MaterialTheme.typography.titleLarge
+            )
+
+            // Format
+            Text(stringResource(R.string.format_label), style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = format == ExportFormat.PDF,
+                    onClick = { format = ExportFormat.PDF },
+                    label = { Text(stringResource(R.string.format_pdf)) }
+                )
+                FilterChip(
+                    selected = format == ExportFormat.JPG,
+                    onClick = { format = ExportFormat.JPG },
+                    label = { Text(stringResource(R.string.format_jpg)) }
+                )
+            }
+
+            if (format == ExportFormat.PDF) {
+                Text(stringResource(R.string.page_size_label), style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = pageSizing == MinimalPdfWriter.PageSizing.A4,
+                        onClick = { pageSizing = MinimalPdfWriter.PageSizing.A4 },
+                        label = { Text(stringResource(R.string.size_a4)) }
+                    )
+                    FilterChip(
+                        selected = pageSizing == MinimalPdfWriter.PageSizing.AUTO,
+                        onClick = { pageSizing = MinimalPdfWriter.PageSizing.AUTO },
+                        label = { Text(stringResource(R.string.size_auto)) }
+                    )
+                }
+            }
+
+            // Quality / Size Presets
+            Text(stringResource(R.string.quality_size_label), style = MaterialTheme.typography.labelLarge)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val items = listOf(
+                    CompressionPreset.ORIGINAL to R.string.preset_original,
+                    CompressionPreset.BALANCED to R.string.preset_balanced,
+                    CompressionPreset.UNDER_500KB to R.string.preset_under_500kb,
+                    CompressionPreset.UNDER_1MB to R.string.preset_under_1mb,
+                    CompressionPreset.UNDER_2MB to R.string.preset_under_2mb,
+                    CompressionPreset.CUSTOM_KB to R.string.preset_custom
+                )
+                items.forEach { (itemPreset, labelRes) ->
+                    FilterChip(
+                        selected = preset == itemPreset,
+                        onClick = { preset = itemPreset },
+                        label = { Text(stringResource(labelRes)) }
+                    )
+                }
+            }
+
+            if (preset == CompressionPreset.CUSTOM_KB) {
+                OutlinedTextField(
+                    value = customKbText,
+                    onValueChange = { input ->
+                        customKbText = input.filter { it.isDigit() }.take(5)
+                    },
+                    label = { Text(stringResource(R.string.custom_kb_hint)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            HorizontalDivider()
+
+            // Protective Watermark
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.protective_watermark),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = stringResource(R.string.protective_watermark_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = watermarkEnabled,
+                    onCheckedChange = { watermarkEnabled = it }
+                )
+            }
+
+            if (watermarkEnabled) {
+                OutlinedTextField(
+                    value = watermarkText,
+                    onValueChange = { watermarkText = it.take(80) },
+                    label = { Text(stringResource(R.string.watermark_text_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SuggestionChip(
+                        onClick = { watermarkText = bankPreset },
+                        label = { Text(bankPreset) }
+                    )
+                    SuggestionChip(
+                        onClick = { watermarkText = verifyPreset },
+                        label = { Text(verifyPreset) }
+                    )
+                }
+                Text(
+                    text = stringResource(
+                        R.string.watermark_opacity,
+                        (watermarkOpacity * 100).roundToInt()
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = watermarkOpacity,
+                    onValueChange = { watermarkOpacity = it },
+                    valueRange = 0.12f..0.45f
+                )
+            }
+
+            if (statusText != null) {
+                Text(
+                    text = statusText!!,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (warningText != null) {
+                Text(
+                    text = warningText!!,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    enabled = !isWorking && pages.isNotEmpty(),
+                    onClick = {
+                        scope.launch {
+                            isWorking = true
+                            warningText = null
+                            statusText = null
+                            runCatching {
+                                val result = onExportRun(title, pages, buildOptions())
+                                val saved = exportEngine.saveToDownloads(result)
+                                val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
+                                statusText = context.getString(R.string.export_ready_size, sizeStr)
+                                if (result.targetExceededWarning) {
+                                    warningText = context.getString(R.string.target_exceeded_warning, sizeStr)
+                                }
+                                if (saved.isNotEmpty()) {
+                                    onShowMessage(
+                                        context.getString(R.string.saved_to_downloads, saved.first(), sizeStr)
+                                    )
+                                }
+                            }.onFailure {
+                                warningText = context.getString(R.string.export_failed)
+                            }
+                            isWorking = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.save_to_downloads))
+                }
+
+                Button(
+                    enabled = !isWorking && pages.isNotEmpty(),
+                    onClick = {
+                        scope.launch {
+                            isWorking = true
+                            warningText = null
+                            statusText = null
+                            runCatching {
+                                val result = onExportRun(title, pages, buildOptions())
+                                val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
+                                statusText = context.getString(R.string.export_ready_size, sizeStr)
+                                if (result.targetExceededWarning) {
+                                    warningText = context.getString(R.string.target_exceeded_warning, sizeStr)
+                                }
+                                val shareIntent = exportEngine.buildShareIntent(
+                                    result,
+                                    context.getString(R.string.export_share)
+                                )
+                                context.startActivity(shareIntent)
+                            }.onFailure {
+                                warningText = context.getString(R.string.export_failed)
+                            }
+                            isWorking = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isWorking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (isWorking) stringResource(R.string.exporting)
+                        else stringResource(R.string.share_action)
+                    )
+                }
+            }
+        }
+    }
+}

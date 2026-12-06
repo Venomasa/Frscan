@@ -1,0 +1,73 @@
+package com.frscan.app.data.db
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "folders")
+data class FolderEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val name: String,
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "documents",
+    foreignKeys = [
+        ForeignKey(
+            entity = FolderEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["folderId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [Index("folderId"), Index("updatedAt")]
+)
+data class DocumentEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val title: String,
+    val folderId: Long? = null,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val isIdCard: Boolean = false
+)
+
+@Entity(
+    tableName = "pages",
+    foreignKeys = [
+        ForeignKey(
+            entity = DocumentEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["documentId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("documentId"), Index("pageIndex")]
+)
+data class PageEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val documentId: Long,
+    val pageIndex: Int,
+    val originalPath: String,
+    val processedPath: String,
+    val thumbPath: String,
+    val filterType: String = "ORIGINAL",
+    val rotationDegrees: Int = 0,
+    val updatedAt: Long
+)
+
+data class DocumentWithMeta(
+    val id: Long,
+    val title: String,
+    val folderId: Long?,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val isIdCard: Boolean,
+    val pageCount: Int,
+    val coverThumbPath: String?,
+    val coverUpdatedAt: Long
+)

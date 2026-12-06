@@ -1,0 +1,160 @@
+package com.frscan.app.engine
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import java.io.File
+import java.io.FileOutputStream
+
+data class IdCardRect(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int
+) {
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+}
+
+data class IdCardA4Layout(
+    val frontRect: IdCardRect,
+    val backRect: IdCardRect
+)
+
+object IdCardComposer {
+    // ISO/IEC 7810 ID-1 card standard aspect ratio: 85.60mm x 53.98mm
+    const val ID_CARD_ASPECT_RATIO = 85.60f / 53.98f
+
+    // 200 DPI A4 canvas (~1654 x 2339 px) — crisp for print and fast in memory
+    const val A4_WIDTH_PX = 1654
+    const val A4_HEIGHT_PX = 2339
+
+    /**
+     * Pure geometry layout calculator so front & back cards sit centered in the upper
+     * and lower halves of an A4 sheet without overlap and preserving ISO ID-1 proportions.
+     */
+    fun computeIdCardA4Rects(
+        pageWidth: Int = A4_WIDTH_PX,
+        pageHeight: Int = A4_HEIGHT_PX
+    ): IdCardA4Layout {
+        val horizontalMargin = (pageWidth * 0.14f).toInt()
+        val verticalMargin = (pageHeight * 0.08f).toInt()
+        val gapBetweenCards = (pageHeight * 0.06f).toInt()
+
+        val maxCardW = pageWidth - horizontalMargin * 2
+        val halfAvailableH = (pageHeight - verticalMargin * 2 - gapBetweenCards) / 2
+
+        var cardW = maxCardW
+        var cardH = (cardW / ID_CARD_ASPECT_RATIO).toInt()
+        if (cardH > halfAvailableH) {
+            cardH = halfAvailableH
+            cardW = (cardH * ID_CARD_ASPECT_RATIO).toInt()
+        }
+
+        val left = (pageWidth - cardW) / 2
+        val totalContentH = cardH * 2 + gapBetweenCards
+        val topStart = (pageHeight - totalContentH) / 2
+
+        val front = IdCardRect(
+            left = left,
+            top = topStart,
+            right = left + cardW,
+            bottom = topStart + cardH
+        )
+        val backTop = topStart + cardH + gapBetweenCards
+        val back = IdCardRect(
+            left = left,
+            top = backTop,
+            right = left + cardW,
+            bottom = backTop + cardH
+        )
+        return IdCardA4Layout(frontRect = front, backRect = back)
+    }
+
+    /**
+     * Composes [frontFile] and [backFile] onto a white A4 JPEG written to [outputFile].
+     * Streams one side at a time and recycles all bitmaps in finally blocks.
+     */
+    fun composeIdCardA4(frontFile: File, backFile: File, outputFile: File) {
+        val canvasBitmap = Bitmap.createBitmap(A4_WIDTH_PX, A4_HEIGHT_PX, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(canvasBitmap)
+            canvas.drawColor(Color.WHITE)
+
+            val layout = computeIdCardA4Rects(A4_WIDTH_PX, A4_HEIGHT_PX)
+            val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(45, 0, 0, 0)
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+            }
+
+            drawCard(canvas, frontFile, layout.frontRect, bitmapPaint, borderPaint)
+            drawCard(canvas, backFile, layout.backRect, bitmapPaint, borderPaint)
+
+            outputFile.parentFile?.mkdirs()
+            FileOutputStream(outputFile).use { out ->
+                canvasBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            }
+        } finally {
+            canvasBitmap.recycle()
+        }
+    }
+
+    private fun drawCard(
+        canvas: Canvas,
+        file: File,
+        target: IdCardRect,
+        bitmapPaint: Paint,
+        borderPaint: Paint
+    ) {
+        val decoded = decodeSampled(file, target.width, target.height) ?: return
+        // If user photographed card vertically, rotate 90° so it matches landscape ID-1 card orientation
+        val oriented = if (decoded.height > decoded.width * 1.15f) {
+            try {
+                ImageFilterEngine.rotateBitmap(decoded, 90)
+            } finally {
+                decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+
+        try {
+            val srcRect = Rect(0, 0, oriented.width, oriented.height)
+            val dstRect = RectF(
+                target.left.toFloat(),
+                target.top.toFloat(),
+                target.right.toFloat(),
+                target.bottom.toFloat()
+            )
+            canvas.drawBitmap(oriented, srcRect, dstRect, bitmapPaint)
+            canvas.drawRect(dstRect, borderPaint)
+        } finally {
+            oriented.recycle()
+        }
+    }
+
+    private fun decodeSampled(file: File, reqWidth: Int, reqHeight: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var inSampleSize = 1
+        while (bounds.outWidth / inSampleSize > reqWidth * 2 &&
+            bounds.outHeight / inSampleSize > reqHeight * 2
+        ) {
+            inSampleSize *= 2
+        }
+
+        val opts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
+}
