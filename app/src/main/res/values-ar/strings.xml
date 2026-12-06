@@ -137,7 +137,7 @@
     <string name="clear_temp_cache">تنظيف الملفات المؤقتة</string>
     <string name="cache_cleared">تم تنظيف الملفات المؤقتة</string>
     <string name="privacy_section">الخصوصية والعمل بدون إنترنت</string>
-    <string name="privacy_statement">Frscan بدون إعلانات، بدون تتبع، بدون تسجيل دخول، وبدون إذن إنترنت أصلاً. كل ملفاتك تبقى 100%% على جهازك.</string>
+    <string name="privacy_statement">Frscan بدون إعلانات، بدون تتبع، بدون تسجيل دخول، ولا يرفع أي ملفات للإنترنت إطلاقاً. يُستخدم الإنترنت فقط لفحص التحديثات الجديدة من GitHub Releases.</string>
     <string name="version_label">الإصدار %s</string>
 
     <!-- App Shortcuts -->
@@ -172,4 +172,22 @@
     <string name="developer_website">الموقع الشخصي</string>
     <string name="developer_github">GitHub</string>
     <string name="developer_linkedin">LinkedIn</string>
+
+    <!-- In-App Updates -->
+    <string name="updates_section">التحديثات</string>
+    <string name="auto_check_updates">التحقق التلقائي من التحديثات</string>
+    <string name="auto_check_updates_desc">يفحص أحدث إصدار على GitHub عند التشغيل</string>
+    <string name="check_updates_now">التحقق من التحديثات الآن</string>
+    <string name="checking_updates">جارٍ فحص التحديثات…</string>
+    <string name="up_to_date">أنت تستخدم أحدث إصدار (v%s)</string>
+    <string name="update_check_failed">تعذر الاتصال بـ GitHub. تحقق من اتصال الإنترنت.</string>
+    <string name="update_available_title">تحديث جديد متاح</string>
+    <string name="update_whats_new">ما الجديد في هذا الإصدار</string>
+    <string name="update_now">تحديث الآن</string>
+    <string name="update_later">لاحقاً</string>
+    <string name="update_view_github">GitHub</string>
+    <string name="update_downloading">جارٍ تنزيل التحديث… %1$s / %2$s</string>
+    <string name="update_downloading_unknown">جارٍ تنزيل التحديث… %s</string>
+    <string name="update_download_failed">تعذر تنزيل التحديث. حاول مجدداً أو افتح GitHub.</string>
+    <string name="update_allow_install">اسمح لـ Frscan بتثبيت التحديثات من إعدادات الجهاز ثم اضغط تحديث الآن.</string>
 </resources>

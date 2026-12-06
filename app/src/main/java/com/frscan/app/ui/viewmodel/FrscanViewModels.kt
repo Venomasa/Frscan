@@ -399,6 +399,14 @@ class SettingsViewModel(
         viewModelScope.launch { preferences.setBiometricLockEnabled(enabled) }
     }
 
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAutoCheckUpdates(enabled) }
+    }
+
+    fun recordUpdateCheck(timestampMs: Long) {
+        viewModelScope.launch { preferences.recordUpdateCheck(timestampMs) }
+    }
+
     fun clearTempCache(onCleared: () -> Unit) {
         viewModelScope.launch {
             repository.clearTempCache()

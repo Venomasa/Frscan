@@ -7,8 +7,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -18,20 +23,28 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.frscan.app.AppContainer
+import com.frscan.app.BuildConfig
+import com.frscan.app.engine.UpdateChecker
 import com.frscan.app.ui.screens.DocumentScreen
 import com.frscan.app.ui.screens.HomeScreen
 import com.frscan.app.ui.screens.SettingsScreen
+import com.frscan.app.ui.screens.UpdateScreen
 import com.frscan.app.ui.viewmodel.DocumentViewModel
 import com.frscan.app.ui.viewmodel.HomeViewModel
 import com.frscan.app.ui.viewmodel.SettingsViewModel
+import kotlinx.coroutines.launch
 
 private object Routes {
     const val HOME = "home"
     const val DOCUMENT = "document/{docId}"
     const val SETTINGS = "settings"
+    const val UPDATE = "update"
 
     fun document(docId: Long) = "document/$docId"
 }
+
+private const val UPDATE_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
+private const val UPDATE_SNOOZE_INTERVAL_MS = 24L * 60L * 60L * 1000L
 
 @Composable
 fun FrscanNavHost(
@@ -40,9 +53,38 @@ fun FrscanNavHost(
     onConsumeShortcut: () -> Unit
 ) {
     val navController = rememberNavController()
+    val scope = rememberCoroutineScope()
     val prefs by container.prefsState.collectAsState()
+    val availableUpdate by container.availableUpdate.collectAsState()
+    var checkedLaunchOnce by rememberSaveable { mutableStateOf(false) }
+
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val dir = if (isRtl) -1 else 1
+
+    // Silent background check for GitHub Release updates on launch (at most once per 6h)
+    LaunchedEffect(prefs.autoCheckUpdates) {
+        if (checkedLaunchOnce || !prefs.autoCheckUpdates) return@LaunchedEffect
+        checkedLaunchOnce = true
+
+        val now = System.currentTimeMillis()
+        if (prefs.lastUpdateCheckMs > 0L && now - prefs.lastUpdateCheckMs < UPDATE_CHECK_INTERVAL_MS) {
+            return@LaunchedEffect
+        }
+
+        val update = UpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
+        container.preferences.recordUpdateCheck(System.currentTimeMillis())
+
+        if (update != null) {
+            val isSnoozed = update.versionTag == prefs.snoozedUpdateTag &&
+                (System.currentTimeMillis() - prefs.snoozedAtMs) < UPDATE_SNOOZE_INTERVAL_MS
+            if (!isSnoozed) {
+                container.availableUpdate.value = update
+                navController.navigate(Routes.UPDATE) {
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
 
     NavHost(
         navController = navController,
@@ -114,8 +156,34 @@ fun FrscanNavHost(
             )
             SettingsScreen(
                 viewModel = vm,
+                onUpdateAvailable = { info ->
+                    container.availableUpdate.value = info
+                    navController.navigate(Routes.UPDATE) {
+                        launchSingleTop = true
+                    }
+                },
                 onBack = { navController.popBackStack() }
             )
+        }
+
+        composable(Routes.UPDATE) {
+            val update = availableUpdate
+            if (update != null) {
+                UpdateScreen(
+                    update = update,
+                    storage = container.storage,
+                    onSnoozeAndClose = {
+                        scope.launch {
+                            container.preferences.snoozeUpdate(
+                                tag = update.versionTag,
+                                nowMs = System.currentTimeMillis()
+                            )
+                        }
+                        container.availableUpdate.value = null
+                        navController.popBackStack()
+                    }
+                )
+            }
         }
     }
 }

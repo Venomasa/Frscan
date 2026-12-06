@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -24,7 +25,11 @@ data class UserPrefsState(
     val defaultPageSize: PdfPageSize = PdfPageSize.A4,
     val viewAsGrid: Boolean = false,
     val scannerMode: ScannerMode = ScannerMode.SMART_MLKIT,
-    val biometricLockEnabled: Boolean = false
+    val biometricLockEnabled: Boolean = false,
+    val autoCheckUpdates: Boolean = true,
+    val lastUpdateCheckMs: Long = 0L,
+    val snoozedUpdateTag: String = "",
+    val snoozedAtMs: Long = 0L
 )
 
 class UserPreferences(private val context: Context) {
@@ -37,6 +42,10 @@ class UserPreferences(private val context: Context) {
         val VIEW_AS_GRID = booleanPreferencesKey("view_as_grid")
         val SCANNER_MODE = stringPreferencesKey("scanner_mode")
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
+        val SNOOZED_UPDATE_TAG = stringPreferencesKey("snoozed_update_tag")
+        val SNOOZED_AT_MS = longPreferencesKey("snoozed_at_ms")
     }
 
     val prefsFlow: Flow<UserPrefsState> = context.dataStore.data.map { prefs ->
@@ -51,7 +60,11 @@ class UserPreferences(private val context: Context) {
             viewAsGrid = prefs[Keys.VIEW_AS_GRID] ?: false,
             scannerMode = prefs[Keys.SCANNER_MODE]?.let { runCatching { ScannerMode.valueOf(it) }.getOrNull() }
                 ?: ScannerMode.SMART_MLKIT,
-            biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false
+            biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
+            snoozedUpdateTag = prefs[Keys.SNOOZED_UPDATE_TAG] ?: "",
+            snoozedAtMs = prefs[Keys.SNOOZED_AT_MS] ?: 0L
         )
     }
 
@@ -81,5 +94,20 @@ class UserPreferences(private val context: Context) {
 
     suspend fun setBiometricLockEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.BIOMETRIC_LOCK] = enabled }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun recordUpdateCheck(timestampMs: Long) {
+        context.dataStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = timestampMs }
+    }
+
+    suspend fun snoozeUpdate(tag: String, nowMs: Long) {
+        context.dataStore.edit {
+            it[Keys.SNOOZED_UPDATE_TAG] = tag
+            it[Keys.SNOOZED_AT_MS] = nowMs
+        }
     }
 }

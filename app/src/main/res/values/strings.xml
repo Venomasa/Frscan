@@ -137,7 +137,7 @@
     <string name="clear_temp_cache">Clear temporary cache</string>
     <string name="cache_cleared">Temporary cache cleared</string>
     <string name="privacy_section">Privacy &amp; Offline Guarantee</string>
-    <string name="privacy_statement">Frscan has no ads, no analytics, no accounts, and no internet permission. All scans and PDFs stay 100%% on your device.</string>
+    <string name="privacy_statement">Frscan has no ads, no analytics, no accounts, and never uploads your files. Internet is used strictly to check GitHub Releases for app updates when enabled.</string>
     <string name="version_label">Version %s</string>
 
     <!-- App Shortcuts -->
@@ -172,4 +172,22 @@
     <string name="developer_website">Website</string>
     <string name="developer_github">GitHub</string>
     <string name="developer_linkedin">LinkedIn</string>
+
+    <!-- In-App Updates -->
+    <string name="updates_section">Updates</string>
+    <string name="auto_check_updates">Check for updates automatically</string>
+    <string name="auto_check_updates_desc">Checks GitHub Releases silently on launch</string>
+    <string name="check_updates_now">Check for updates</string>
+    <string name="checking_updates">Checking for updates…</string>
+    <string name="up_to_date">You are on the latest version (v%s)</string>
+    <string name="update_check_failed">Could not reach GitHub. Check your internet connection.</string>
+    <string name="update_available_title">Update Available</string>
+    <string name="update_whats_new">Release Notes</string>
+    <string name="update_now">Update Now</string>
+    <string name="update_later">Later</string>
+    <string name="update_view_github">GitHub</string>
+    <string name="update_downloading">Downloading update… %1$s / %2$s</string>
+    <string name="update_downloading_unknown">Downloading update… %s</string>
+    <string name="update_download_failed">Download failed. Please retry or open GitHub.</string>
+    <string name="update_allow_install">Allow Frscan to install updates in Android Settings, then tap Update Now again.</string>
 </resources>

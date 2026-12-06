@@ -6,11 +6,13 @@ import com.frscan.app.data.prefs.UserPreferences
 import com.frscan.app.data.prefs.UserPrefsState
 import com.frscan.app.data.repository.DocumentRepository
 import com.frscan.app.data.storage.ScanFileStorage
+import com.frscan.app.engine.AppUpdateInfo
 import com.frscan.app.engine.PdfExportEngine
 import com.frscan.app.engine.PdfImportEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -26,6 +28,7 @@ class AppContainer(application: Application, appScope: CoroutineScope) {
     val repository: DocumentRepository by lazy { DocumentRepository(database, storage) }
     val exportEngine: PdfExportEngine by lazy { PdfExportEngine(application, storage) }
     val pdfImportEngine: PdfImportEngine by lazy { PdfImportEngine(application, storage) }
+    val availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
 }
 
 class FrscanApp : Application() {

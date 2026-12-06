@@ -27,9 +27,11 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -45,8 +47,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -60,8 +64,11 @@ import com.frscan.app.data.prefs.LocaleHelper
 import com.frscan.app.data.prefs.PdfPageSize
 import com.frscan.app.data.prefs.ScannerMode
 import com.frscan.app.data.prefs.ThemeMode
+import com.frscan.app.engine.AppUpdateInfo
 import com.frscan.app.engine.BiometricLockHelper
 import com.frscan.app.engine.PdfExportEngine
+import com.frscan.app.engine.UpdateCheckOutcome
+import com.frscan.app.engine.UpdateChecker
 import com.frscan.app.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
 
@@ -69,6 +76,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    onUpdateAvailable: (AppUpdateInfo) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -77,6 +85,7 @@ fun SettingsScreen(
 
     val prefs by viewModel.prefs.collectAsState()
     val storageStats by viewModel.storageStats.collectAsState()
+    var checkingUpdate by remember { mutableStateOf(false) }
 
     fun selectLanguage(target: AppLanguage) {
         if (target == prefs.language) return
@@ -308,6 +317,71 @@ fun SettingsScreen(
                         text = stringResource(R.string.privacy_statement),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Updates
+            SettingsCard(title = stringResource(R.string.updates_section)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.auto_check_updates),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = stringResource(R.string.auto_check_updates_desc),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = prefs.autoCheckUpdates,
+                        onCheckedChange = viewModel::setAutoCheckUpdates
+                    )
+                }
+
+                OutlinedButton(
+                    enabled = !checkingUpdate,
+                    onClick = {
+                        scope.launch {
+                            checkingUpdate = true
+                            val outcome = UpdateChecker.checkForUpdateDetailed(BuildConfig.VERSION_NAME)
+                            viewModel.recordUpdateCheck(System.currentTimeMillis())
+                            checkingUpdate = false
+                            when (outcome) {
+                                is UpdateCheckOutcome.Available -> onUpdateAvailable(outcome.info)
+                                UpdateCheckOutcome.UpToDate -> {
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(R.string.up_to_date, BuildConfig.VERSION_NAME)
+                                    )
+                                }
+                                UpdateCheckOutcome.Failed -> {
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(R.string.update_check_failed)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    if (checkingUpdate) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        stringResource(
+                            if (checkingUpdate) R.string.checking_updates else R.string.check_updates_now
+                        )
                     )
                 }
             }

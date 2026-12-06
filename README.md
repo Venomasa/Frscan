@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
-    <img src="https://img.shields.io/badge/Download-APK%202.81%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Download-APK%202.85%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.0.0-0F172A?style=flat-square" alt="Version 1.0.0" />
+  <img src="https://img.shields.io/badge/Version-1.1.0-0F172A?style=flat-square" alt="Version 1.1.0" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -15,7 +15,7 @@
   </a>
 </p>
 
-Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Compose for fast, offline-first scanning without ads, accounts, trackers, or watermarks. The release APK weighs **2.81 MB** and requests no `INTERNET` permission.
+Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Compose for fast, offline-first scanning without ads, accounts, trackers, or watermarks. All documents stay strictly on your device; the only network request is an optional check against GitHub Releases for app updates.
 
 ---
 
@@ -62,6 +62,10 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
     <td width="270"><img src="docs/icons/globe.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Bilingual RTL / LTR &amp; Dark Theme</strong></td>
     <td>Full Arabic (RTL) and English (LTR) localization with live switching and light/dark/system themes.</td>
   </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/update.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>In-App GitHub Release Updates</strong></td>
+    <td>Optional check against GitHub Releases displays a full-screen update page with structured release notes and direct APK installation when a newer version is available.</td>
+  </tr>
 </table>
 
 ---
@@ -76,7 +80,8 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   - `PerspectiveCropEngine`: 4-point warp via `android.graphics.Matrix.setPolyToPoly`
   - `ImageFilterEngine`: non-destructive `ColorMatrix` filters (Original, Enhanced, B&W Crisp, Grayscale)
   - `PdfImportEngine`: local page rendering via `android.graphics.pdf.PdfRenderer`
-- **Build:** AGP `8.5.2`, `compileSdk 34`, `minSdk 24`, R8 code + resource shrinking (`2.81 MB` release APK)
+  - `UpdateChecker` &amp; `ReleaseNotesParser`: dynamic SemVer + Markdown release notes parser for GitHub Releases
+- **Build:** AGP `8.5.2`, `compileSdk 34`, `minSdk 24`, R8 code + resource shrinking
 
 ---
 
