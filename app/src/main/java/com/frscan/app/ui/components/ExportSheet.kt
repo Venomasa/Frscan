@@ -329,7 +329,7 @@ fun ExportSheet(
                             val savedMsg = if (saved.size == 1) {
                                 context.getString(R.string.saved_to_downloads, saved.first(), sizeStr)
                             } else {
-                                context.getString(R.string.saved_multiple_to_downloads, saved.size, sizeStr)
+                                context.resources.getQuantityString(R.plurals.saved_multiple_to_downloads, saved.size, saved.size, sizeStr)
                             }
                             statusText = savedMsg
                             onShowMessage(savedMsg)

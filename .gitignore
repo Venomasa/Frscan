@@ -11,3 +11,7 @@ local.properties
 Thumbs.db
 captures/
 *.hprof
+
+# JVM crash logs from low-memory builds
+hs_err_pid*.log
+replay_pid*.log

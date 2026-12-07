@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Rotate90DegreesCw
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material3.AlertDialog
@@ -101,6 +102,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -109,6 +114,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.frscan.app.OrientationNotice
 import com.frscan.app.R
 import com.frscan.app.data.db.PageEntity
 import com.frscan.app.data.prefs.ScannerMode
@@ -122,6 +128,7 @@ import com.frscan.app.ui.components.ExportSheet
 import com.frscan.app.ui.components.FallbackCaptureDialog
 import com.frscan.app.ui.components.ManualCropDialog
 import com.frscan.app.ui.components.RedactDialog
+import com.frscan.app.ui.viewmodel.DocumentEvent
 import com.frscan.app.ui.viewmodel.DocumentViewModel
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.launch
@@ -133,6 +140,8 @@ fun DocumentScreen(
     viewModel: DocumentViewModel,
     storage: ScanFileStorage,
     prefs: UserPrefsState,
+    orientationNotice: OrientationNotice?,
+    onOrientationNoticeShown: (OrientationNotice) -> Unit,
     onOpenDocument: (Long) -> Unit,
     onBack: () -> Unit
 ) {
@@ -174,6 +183,41 @@ fun DocumentScreen(
         isCurrentPageZoomed = false
     }
 
+    val latestOpenDocument by rememberUpdatedState(onOpenDocument)
+    val latestOnBack by rememberUpdatedState(onBack)
+    LaunchedEffect(viewModel) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is DocumentEvent.Message -> launch {
+                    snackbarHostState.showSnackbar(event.message.resolve(context))
+                }
+                is DocumentEvent.OpenDocument -> latestOpenDocument(event.docId)
+                is DocumentEvent.ScrollToPage -> launch { pagerState.scrollToPage(event.index) }
+                DocumentEvent.ScrollToEnd -> pendingScrollToEnd = true
+                DocumentEvent.DocumentDeleted -> latestOnBack()
+            }
+        }
+    }
+
+    // Upside-down auto-fix notice: keyed on the notice id so a rotation re-shows it instead of losing the undo
+    LaunchedEffect(orientationNotice?.id) {
+        val notice = orientationNotice ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = context.resources.getQuantityString(
+                R.plurals.orientation_fixed_count,
+                notice.pageIds.size,
+                notice.pageIds.size
+            ),
+            actionLabel = context.getString(R.string.undo),
+            withDismissAction = true,
+            duration = SnackbarDuration.Long
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.undoOrientationFix(notice.pageIds)
+        }
+        onOrientationNoticeShown(notice)
+    }
+
     LaunchedEffect(pages.size, pendingScrollToEnd) {
         if (pendingScrollToEnd && pages.isNotEmpty()) {
             pendingScrollToEnd = false
@@ -203,9 +247,7 @@ fun DocumentScreen(
             val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
             val uris = scanResult?.pages?.map { it.imageUri }.orEmpty()
             if (uris.isNotEmpty()) {
-                viewModel.appendPages(uris, autoEnhance = false, applyExif = false) { added ->
-                    if (added > 0) pendingScrollToEnd = true
-                }
+                viewModel.appendPages(uris, autoEnhance = false, applyExif = false, fromSmartScanner = true)
             }
         }
     }
@@ -214,9 +256,7 @@ fun DocumentScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(20)
     ) { uris ->
         if (uris.isNotEmpty()) {
-            viewModel.appendPages(uris, autoEnhance = true, applyExif = true) { added ->
-                if (added > 0) pendingScrollToEnd = true
-            }
+            viewModel.appendPages(uris, autoEnhance = true, applyExif = true)
         }
     }
 
@@ -232,9 +272,7 @@ fun DocumentScreen(
                 autoEnhance = true,
                 applyExif = true,
                 lockPortrait = true
-            ) { added ->
-                if (added > 0) pendingScrollToEnd = true
-            }
+            )
         }
     }
 
@@ -289,7 +327,7 @@ fun DocumentScreen(
                         }
                     },
                     title = {
-                        Text(stringResource(R.string.selected_count, selectedPageIds.size))
+                        Text(pluralStringResource(R.plurals.selected_count, selectedPageIds.size, selectedPageIds.size))
                     },
                     actions = {
                         IconButton(onClick = {
@@ -527,15 +565,7 @@ fun DocumentScreen(
                                         SuggestionChip(
                                             enabled = !isProcessing,
                                             onClick = {
-                                                viewModel.applyFilterToAllPages(activeFilter) { count ->
-                                                    if (count > 0) {
-                                                        scope.launch {
-                                                            snackbarHostState.showSnackbar(
-                                                                context.getString(R.string.filter_applied_all, count)
-                                                            )
-                                                        }
-                                                    }
-                                                }
+                                                viewModel.applyFilterToAllPages(activeFilter)
                                             },
                                             label = { Text(stringResource(R.string.apply_filter_all)) }
                                         )
@@ -556,9 +586,7 @@ fun DocumentScreen(
                                     enabled = pagerState.currentPage > 0 && !isProcessing,
                                     onClick = {
                                         val from = pagerState.currentPage
-                                        viewModel.swapPages(from, from - 1) {
-                                            scope.launch { pagerState.scrollToPage(from - 1) }
-                                        }
+                                        viewModel.swapPages(from, from - 1)
                                     }
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -587,9 +615,7 @@ fun DocumentScreen(
                                     enabled = pagerState.currentPage < pages.lastIndex && !isProcessing,
                                     onClick = {
                                         val from = pagerState.currentPage
-                                        viewModel.swapPages(from, from + 1) {
-                                            scope.launch { pagerState.scrollToPage(from + 1) }
-                                        }
+                                        viewModel.swapPages(from, from + 1)
                                     }
                                 ) {
                                     Text(stringResource(R.string.move_right))
@@ -620,6 +646,16 @@ fun DocumentScreen(
                                     enabled = !isProcessing,
                                     onClick = { viewModel.rotatePage(currentPage.id, 180) }
                                 )
+                            }
+                            if (pages.size > 1) {
+                                item {
+                                    EditorDockButton(
+                                        icon = Icons.Default.SwapVert,
+                                        label = stringResource(R.string.rotate_all_180),
+                                        enabled = !isProcessing,
+                                        onClick = { viewModel.rotateAllPages180() }
+                                    )
+                                }
                             }
                             item {
                                 EditorDockButton(
@@ -853,11 +889,7 @@ fun DocumentScreen(
                 showExtractDialog = false
                 selectionMode = false
                 selectedPageIds = emptySet()
-                viewModel.extractPagesToNewDocument(chosenIds, newTitle) { newDocId ->
-                    if (newDocId != null) {
-                        onOpenDocument(newDocId)
-                    }
-                }
+                viewModel.extractPagesToNewDocument(chosenIds, newTitle)
             },
             onDismiss = { showExtractDialog = false }
         )
@@ -894,7 +926,7 @@ fun DocumentScreen(
             onDismiss = { splitPageTarget = null },
             onApplySplit = { ratio, rtl ->
                 splitPageTarget = null
-                viewModel.splitPage(target.id, ratio, rtl) { }
+                viewModel.splitPage(target.id, ratio, rtl)
             }
         )
     }
@@ -908,9 +940,7 @@ fun DocumentScreen(
                 Button(onClick = {
                     val deletingId = targetPage.id
                     deletePageTarget = null
-                    viewModel.deletePage(deletingId) {
-                        onBack()
-                    }
+                    viewModel.deletePage(deletingId)
                 }) {
                     Text(stringResource(R.string.delete))
                 }

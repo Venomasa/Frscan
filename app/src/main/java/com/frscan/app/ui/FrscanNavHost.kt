@@ -20,6 +20,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.frscan.app.AppContainer
@@ -63,7 +64,10 @@ fun FrscanNavHost(
     val scope = rememberCoroutineScope()
     val prefs by container.prefsState.collectAsState()
     val availableUpdate by container.availableUpdate.collectAsState()
+    val orientationNotice by container.orientationNotice.collectAsState()
     var checkedLaunchOnce by rememberSaveable { mutableStateOf(false) }
+    var pendingUpdateNav by rememberSaveable { mutableStateOf(false) }
+    val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
 
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val dir = if (isRtl) -1 else 1
@@ -80,14 +84,14 @@ fun FrscanNavHost(
         if (!prefs.isLoaded || isLocked || checkedLaunchOnce || !prefs.autoCheckUpdates || pendingSharePayload != null) {
             return@LaunchedEffect
         }
-        checkedLaunchOnce = true
-
         val now = System.currentTimeMillis()
         if (prefs.lastUpdateCheckMs > 0L && now - prefs.lastUpdateCheckMs < UPDATE_CHECK_INTERVAL_MS) {
             return@LaunchedEffect
         }
 
         val outcome = UpdateChecker.checkForUpdateDetailed(BuildConfig.VERSION_NAME)
+        // Marked only after the request completes, so a check cancelled by locking is retried on unlock
+        checkedLaunchOnce = true
         if (outcome !is UpdateCheckOutcome.Failed) {
             container.preferences.recordUpdateCheck(System.currentTimeMillis())
         }
@@ -98,6 +102,16 @@ fun FrscanNavHost(
                 (System.currentTimeMillis() - prefs.snoozedAtMs) < UPDATE_SNOOZE_INTERVAL_MS
             if (!isSnoozed) {
                 container.availableUpdate.value = update
+                pendingUpdateNav = true
+            }
+        }
+    }
+
+    // Never yank the user out of an open document or editor: show the update once they are back on Home
+    LaunchedEffect(pendingUpdateNav, currentRoute, isLocked, pendingSharePayload) {
+        if (pendingUpdateNav && !isLocked && pendingSharePayload == null && currentRoute == Routes.HOME) {
+            pendingUpdateNav = false
+            if (container.availableUpdate.value != null) {
                 navController.navigate(Routes.UPDATE) {
                     launchSingleTop = true
                 }
@@ -132,7 +146,8 @@ fun FrscanNavHost(
                     preferences = container.preferences,
                     prefsState = container.prefsState,
                     exportEngine = container.exportEngine,
-                    pdfImportEngine = container.pdfImportEngine
+                    pdfImportEngine = container.pdfImportEngine,
+                    orientationNotice = container.orientationNotice
                 )
             )
             HomeScreen(
@@ -165,13 +180,19 @@ fun FrscanNavHost(
                 factory = DocumentViewModel.Factory(
                     docId = docId,
                     repository = container.repository,
-                    exportEngine = container.exportEngine
+                    exportEngine = container.exportEngine,
+                    prefsState = container.prefsState,
+                    orientationNotice = container.orientationNotice
                 )
             )
             DocumentScreen(
                 viewModel = vm,
                 storage = container.storage,
                 prefs = prefs,
+                orientationNotice = orientationNotice?.takeIf { it.docId == docId },
+                onOrientationNoticeShown = { shown ->
+                    container.orientationNotice.compareAndSet(shown, null)
+                },
                 onOpenDocument = { newDocId ->
                     navController.navigate(Routes.document(newDocId)) {
                         launchSingleTop = true

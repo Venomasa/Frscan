@@ -14,6 +14,7 @@ import com.frscan.app.engine.IdCardComposer
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.PageFilterType
+import com.frscan.app.engine.PageOrientationCorrector
 import com.frscan.app.engine.PdfImportEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -21,6 +22,18 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+
+/** Result of creating a document from scanner/gallery URIs. */
+data class ImportOutcome(
+    val docId: Long,
+    /** Pages stored with rotationDegrees = 180 by the upside-down auto-fix (undoable). */
+    val autoRotatedPageIds: List<Long> = emptyList()
+)
+
+data class AppendOutcome(
+    val addedPages: Int,
+    val autoRotatedPageIds: List<Long> = emptyList()
+)
 
 data class PdfImportSummary(
     val docId: Long,
@@ -31,7 +44,8 @@ data class PdfImportSummary(
 
 class DocumentRepository(
     private val db: FrscanDatabase,
-    private val storage: ScanFileStorage
+    private val storage: ScanFileStorage,
+    private val orientationCorrector: PageOrientationCorrector? = null
 ) {
     companion object {
         fun escapeSqlLikeQuery(raw: String): String {
@@ -156,8 +170,9 @@ class DocumentRepository(
         isIdCard: Boolean = false,
         autoEnhance: Boolean = false,
         applyExif: Boolean = true,
-        lockPortrait: Boolean = false
-    ): Long? = withContext(Dispatchers.IO) {
+        lockPortrait: Boolean = false,
+        detectOrientation: Boolean = false
+    ): ImportOutcome? = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext null
         val now = System.currentTimeMillis()
         val docId = documentDao.insert(
@@ -172,25 +187,28 @@ class DocumentRepository(
 
         try {
             val pages = mutableListOf<PageEntity>()
-            uris.forEach { uri ->
-                val files = storage.importUriToPageFiles(
-                    docId = docId,
-                    sourceUri = uri,
-                    autoEnhance = autoEnhance,
-                    applyExif = applyExif,
-                    lockPortrait = lockPortrait
-                )
-                if (files != null) {
-                    pages += PageEntity(
-                        documentId = docId,
-                        pageIndex = pages.size,
-                        originalPath = files.originalPath,
-                        processedPath = files.processedPath,
-                        thumbPath = files.thumbPath,
-                        filterType = files.appliedFilter.name,
-                        rotationDegrees = 0,
-                        updatedAt = now
+            withOrientationSession(detectOrientation) { session ->
+                uris.forEach { uri ->
+                    val files = storage.importUriToPageFiles(
+                        docId = docId,
+                        sourceUri = uri,
+                        autoEnhance = autoEnhance,
+                        applyExif = applyExif,
+                        lockPortrait = lockPortrait,
+                        orientation = session
                     )
+                    if (files != null) {
+                        pages += PageEntity(
+                            documentId = docId,
+                            pageIndex = pages.size,
+                            originalPath = files.originalPath,
+                            processedPath = files.processedPath,
+                            thumbPath = files.thumbPath,
+                            filterType = files.appliedFilter.name,
+                            rotationDegrees = files.rotationDegrees,
+                            updatedAt = now
+                        )
+                    }
                 }
             }
 
@@ -199,12 +217,30 @@ class DocumentRepository(
                 return@withContext null
             }
 
-            pageDao.insertAll(pages)
-            docId
+            val ids = pageDao.insertAll(pages)
+            ImportOutcome(docId = docId, autoRotatedPageIds = rotatedIds(pages, ids))
         } catch (t: Throwable) {
             rollbackDocument(docId)
             throw t
         }
+    }
+
+    private inline fun <T> withOrientationSession(
+        enabled: Boolean,
+        block: (PageOrientationCorrector.OrientationSession?) -> T
+    ): T {
+        val session = if (enabled) orientationCorrector?.openSession() else null
+        try {
+            return block(session)
+        } finally {
+            session?.close()
+        }
+    }
+
+    private fun rotatedIds(pages: List<PageEntity>, ids: List<Long>): List<Long> {
+        return pages.indices
+            .filter { pages[it].rotationDegrees == 180 && it < ids.size }
+            .map { ids[it] }
     }
 
     suspend fun importPdfDocument(
@@ -398,39 +434,49 @@ class DocumentRepository(
         uris: List<Uri>,
         autoEnhance: Boolean = false,
         applyExif: Boolean = true,
-        lockPortrait: Boolean = false
-    ): Int = withContext(Dispatchers.IO) {
-        if (uris.isEmpty()) return@withContext 0
+        lockPortrait: Boolean = false,
+        detectOrientation: Boolean = false
+    ): AppendOutcome = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext AppendOutcome(0)
         val now = System.currentTimeMillis()
         val newPages = mutableListOf<PageEntity>()
-        for (uri in uris) {
-            val files = storage.importUriToPageFiles(
-                docId = docId,
-                sourceUri = uri,
-                autoEnhance = autoEnhance,
-                applyExif = applyExif,
-                lockPortrait = lockPortrait
-            )
-            if (files != null) {
-                newPages += PageEntity(
-                    documentId = docId,
-                    pageIndex = 0,
-                    originalPath = files.originalPath,
-                    processedPath = files.processedPath,
-                    thumbPath = files.thumbPath,
-                    filterType = files.appliedFilter.name,
-                    rotationDegrees = 0,
-                    updatedAt = now
-                )
+        try {
+            withOrientationSession(detectOrientation) { session ->
+                for (uri in uris) {
+                    val files = storage.importUriToPageFiles(
+                        docId = docId,
+                        sourceUri = uri,
+                        autoEnhance = autoEnhance,
+                        applyExif = applyExif,
+                        lockPortrait = lockPortrait,
+                        orientation = session
+                    )
+                    if (files != null) {
+                        newPages += PageEntity(
+                            documentId = docId,
+                            pageIndex = 0,
+                            originalPath = files.originalPath,
+                            processedPath = files.processedPath,
+                            thumbPath = files.thumbPath,
+                            filterType = files.appliedFilter.name,
+                            rotationDegrees = files.rotationDegrees,
+                            updatedAt = now
+                        )
+                    }
+                }
             }
-        }
-        if (newPages.isNotEmpty()) {
-            db.withTransaction {
-                pageDao.appendPages(docId, newPages)
+            if (newPages.isEmpty()) return@withContext AppendOutcome(0)
+            val ids = db.withTransaction {
+                val inserted = pageDao.appendPages(docId, newPages)
                 documentDao.touch(docId, now)
+                inserted
             }
+            AppendOutcome(addedPages = newPages.size, autoRotatedPageIds = rotatedIds(newPages, ids))
+        } catch (t: Throwable) {
+            // Pages written before the failure were never inserted: remove their files
+            withContext(NonCancellable) { newPages.forEach { runCatching { storage.deletePageFiles(it) } } }
+            throw t
         }
-        newPages.size
     }
 
     suspend fun rotatePage(pageId: Long, deltaDegrees: Int = 90): Boolean = withContext(Dispatchers.IO) {
@@ -452,6 +498,36 @@ class DocumentRepository(
         }
         true
     }
+
+    /**
+     * Rotates the given pages of [docId] (or every page when [pageIds] is null) by [deltaDegrees]
+     * non-destructively. Used by "Flip all 180" and by the upside-down auto-fix undo.
+     */
+    suspend fun rotatePages(docId: Long, pageIds: Collection<Long>?, deltaDegrees: Int): Int =
+        withContext(Dispatchers.IO) {
+            val targets = pageDao.getPages(docId).filter { pageIds == null || it.id in pageIds }
+            if (targets.isEmpty()) return@withContext 0
+            val now = System.currentTimeMillis()
+            val updated = mutableListOf<PageEntity>()
+            for (page in targets) {
+                val newRot = normalizeRotation(page.rotationDegrees, deltaDegrees)
+                val ok = storage.rerenderProcessedPage(
+                    originalPath = page.originalPath,
+                    processedPath = page.processedPath,
+                    thumbPath = page.thumbPath,
+                    filterType = PageFilterType.fromString(page.filterType),
+                    rotationDegrees = newRot
+                )
+                if (ok) updated += page.copy(rotationDegrees = newRot, updatedAt = now)
+            }
+            if (updated.isNotEmpty()) {
+                db.withTransaction {
+                    updated.forEach { pageDao.update(it) }
+                    documentDao.touch(docId, now)
+                }
+            }
+            updated.size
+        }
 
     suspend fun applyFilter(pageId: Long, filterType: PageFilterType): Boolean = withContext(Dispatchers.IO) {
         val page = pageDao.getById(pageId) ?: return@withContext false

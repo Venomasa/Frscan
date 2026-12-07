@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Only share-cache folders are exposed; permanent scans in filesDir/scans are never shareable by URI. -->
 <paths>
     <cache-path
         name="exports"
@@ -6,7 +7,4 @@
     <cache-path
         name="camera_tmp"
         path="camera_tmp/" />
-    <files-path
-        name="scans"
-        path="scans/" />
 </paths>

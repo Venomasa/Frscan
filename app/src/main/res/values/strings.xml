@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">Frscan</string>
 
     <!-- Navigation & Top Bar -->
@@ -22,8 +22,6 @@
     <string name="empty_title">No documents yet</string>
     <string name="empty_subtitle">Scan papers, receipts, or ID cards. Everything stays private on your device.</string>
     <string name="no_search_results">No matching documents</string>
-    <string name="pages_count_one">%d page</string>
-    <string name="pages_count_many">%d pages</string>
     <plurals name="pages_count">
         <item quantity="one">%d page</item>
         <item quantity="other">%d pages</item>
@@ -49,7 +47,6 @@
     <string name="create">Create</string>
     <string name="apply">Apply</string>
     <string name="reset">Reset</string>
-    <string name="confirm">Confirm</string>
 
     <!-- Document Viewer & Editor -->
     <string name="page_indicator">%1$d / %2$d</string>
@@ -117,7 +114,10 @@
     <string name="save_to_downloads">Save to Downloads</string>
     <string name="exporting">Preparing file…</string>
     <string name="saved_to_downloads">Saved %1$s (%2$s) to Downloads/Frscan</string>
-    <string name="saved_multiple_to_downloads">Saved %1$d files (%2$s) to Downloads/Frscan</string>
+    <plurals name="saved_multiple_to_downloads">
+        <item quantity="one">Saved %1$d file (%2$s) to Downloads/Frscan</item>
+        <item quantity="other">Saved %1$d files (%2$s) to Downloads/Frscan</item>
+    </plurals>
     <string name="export_ready_size">Output size: %s</string>
     <string name="target_exceeded_warning">Actual size is %s — smallest readable size for this page count.</string>
     <string name="export_failed">Export failed. Please try again.</string>
@@ -158,8 +158,9 @@
     <!-- Import PDF & Merge -->
     <string name="import_photos_gallery">Photos from Gallery</string>
     <string name="import_pdf_file">Import PDF File</string>
-    <string name="pdf_import_failed">Could not read this PDF file (it may be password-protected).</string>
-    <string name="pdf_import_truncated">Imported the first %1$d of %2$d pages (50-page limit).</string>
+    <string name="pdf_import_failed">Could not read this PDF file.</string>
+    <!-- Only shown when a PDF exceeds the 50-page cap, so the count is always 50 -->
+    <string name="pdf_import_truncated" tools:ignore="PluralsCandidate">Imported the first %1$d of %2$d pages (50-page limit).</string>
     <string name="merge_with">Merge with…</string>
     <string name="merge_documents_title">Merge Documents</string>
     <string name="merge_select_hint">Select one or more documents to append after \"%s\":</string>
@@ -220,7 +221,10 @@
     <string name="select_pages">Select</string>
     <string name="done_selecting">Done</string>
     <string name="select_all">Select all</string>
-    <string name="selected_count">%d selected</string>
+    <plurals name="selected_count">
+        <item quantity="one">%d selected</item>
+        <item quantity="other">%d selected</item>
+    </plurals>
     <string name="export_selected">Export (%d)</string>
     <string name="extract_new_doc">Extract to new doc</string>
     <string name="extract_doc_title">New document title</string>
@@ -234,11 +238,38 @@
     <string name="changelog_improved">Improved</string>
     <string name="changelog_fixed">Fixed</string>
     <string name="apply_filter_all">Apply to all</string>
-    <string name="filter_applied_all">Filter applied to all %d pages</string>
+    <plurals name="filter_applied_all">
+        <item quantity="one">Filter applied to %d page</item>
+        <item quantity="other">Filter applied to all %d pages</item>
+    </plurals>
     <string name="rename_folder">Rename folder</string>
     <string name="delete_folder">Delete folder</string>
     <string name="delete_folder_title">Delete folder?</string>
     <string name="delete_folder_message">Delete \"%s\"? Documents inside will stay safely in All.</string>
     <string name="full_page">Full page</string>
     <string name="page_content_desc">Page %d</string>
+
+    <!-- Orientation auto-fix -->
+    <string name="auto_fix_orientation">Fix upside-down pages</string>
+    <string name="auto_fix_orientation_desc">Checks smart-scanner pages on your device and turns upside-down Arabic or English pages the right way up</string>
+    <plurals name="orientation_fixed_count">
+        <item quantity="one">Turned %d upside-down page the right way up</item>
+        <item quantity="other">Turned %d upside-down pages the right way up</item>
+    </plurals>
+    <string name="rotate_all_180">Flip all 180°</string>
+    <plurals name="rotated_all_count">
+        <item quantity="one">Flipped %d page 180°</item>
+        <item quantity="other">Flipped %d pages 180°</item>
+    </plurals>
+
+    <!-- Error feedback -->
+    <string name="edit_failed">Could not apply this change. The page was not modified.</string>
+    <string name="redact_failed">Redaction failed and the page was not changed. Do not share it until redaction succeeds.</string>
+    <string name="pdf_import_password">This PDF is password-protected. Remove the password and try again.</string>
+    <string name="add_pages_failed">Could not add the selected pages.</string>
+    <string name="biometric_lock_disabled_no_security">App lock was turned off because this device no longer has a screen lock.</string>
+
+    <!-- Open-source licenses -->
+    <string name="open_source_licenses">Open-source licenses</string>
+    <string name="open_source_licenses_intro">Frscan includes the following open-source components. Each is used under the license shown.</string>
 </resources>

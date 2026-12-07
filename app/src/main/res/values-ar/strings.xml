@@ -22,8 +22,6 @@
     <string name="empty_title">لا توجد مستندات بعد</string>
     <string name="empty_subtitle">صوّر أوراقك، فواتيرك، أو بطاقتك الشخصية. كل ملفاتك تبقى على جهازك بخصوصية تامة.</string>
     <string name="no_search_results">لا توجد مستندات مطابقة</string>
-    <string name="pages_count_one">صفحة واحدة</string>
-    <string name="pages_count_many">%d صفحات</string>
     <plurals name="pages_count">
         <item quantity="zero">لا توجد صفحات</item>
         <item quantity="one">صفحة واحدة</item>
@@ -53,7 +51,6 @@
     <string name="create">إنشاء</string>
     <string name="apply">تطبيق</string>
     <string name="reset">إعادة ضبط</string>
-    <string name="confirm">تأكيد</string>
 
     <!-- Document Viewer & Editor -->
     <string name="page_indicator">%1$d / %2$d</string>
@@ -121,7 +118,14 @@
     <string name="save_to_downloads">حفظ في التنزيلات</string>
     <string name="exporting">جارٍ تجهيز الملف…</string>
     <string name="saved_to_downloads">تم حفظ %1$s (%2$s) في Downloads/Frscan</string>
-    <string name="saved_multiple_to_downloads">تم حفظ %1$d ملفات (%2$s) في Downloads/Frscan</string>
+    <plurals name="saved_multiple_to_downloads">
+        <item quantity="zero">لم يتم حفظ أي ملفات</item>
+        <item quantity="one">تم حفظ ملف واحد (%2$s) في Downloads/Frscan</item>
+        <item quantity="two">تم حفظ ملفين (%2$s) في Downloads/Frscan</item>
+        <item quantity="few">تم حفظ %1$d ملفات (%2$s) في Downloads/Frscan</item>
+        <item quantity="many">تم حفظ %1$d ملفاً (%2$s) في Downloads/Frscan</item>
+        <item quantity="other">تم حفظ %1$d ملف (%2$s) في Downloads/Frscan</item>
+    </plurals>
     <string name="export_ready_size">الحجم النهائي: %s</string>
     <string name="target_exceeded_warning">الحجم الفعلي %s — هذا أصغر حجم يحافظ على وضوح النص لهذا العدد من الصفحات.</string>
     <string name="export_failed">تعذر التصدير. حاول مرة أخرى.</string>
@@ -162,7 +166,7 @@
     <!-- Import PDF & Merge -->
     <string name="import_photos_gallery">صور من المعرض</string>
     <string name="import_pdf_file">استيراد ملف PDF</string>
-    <string name="pdf_import_failed">تعذر قراءة ملف الـ PDF (ربما يكون محمياً بكلمة سر).</string>
+    <string name="pdf_import_failed">تعذر قراءة ملف PDF هذا.</string>
     <string name="pdf_import_truncated">تم استيراد أول %1$d صفحة من أصل %2$d (الحد الأقصى 50 صفحة).</string>
     <string name="merge_with">دمج مع مستند…</string>
     <string name="merge_documents_title">دمج المستندات</string>
@@ -224,7 +228,14 @@
     <string name="select_pages">تحديد</string>
     <string name="done_selecting">إنهاء</string>
     <string name="select_all">تحديد الكل</string>
-    <string name="selected_count">تم تحديد %d</string>
+    <plurals name="selected_count">
+        <item quantity="zero">لم يتم تحديد أي صفحة</item>
+        <item quantity="one">تم تحديد صفحة واحدة</item>
+        <item quantity="two">تم تحديد صفحتين</item>
+        <item quantity="few">تم تحديد %d صفحات</item>
+        <item quantity="many">تم تحديد %d صفحة</item>
+        <item quantity="other">تم تحديد %d صفحة</item>
+    </plurals>
     <string name="export_selected">تصدير (%d)</string>
     <string name="extract_new_doc">فصل في مستند</string>
     <string name="extract_doc_title">اسم المستند الجديد</string>
@@ -238,11 +249,50 @@
     <string name="changelog_improved">تحسينات</string>
     <string name="changelog_fixed">إصلاحات</string>
     <string name="apply_filter_all">تطبيق على الكل</string>
-    <string name="filter_applied_all">تم تطبيق الفلتر على كل الصفحات (%d)</string>
+    <plurals name="filter_applied_all">
+        <item quantity="zero">لم يتم تطبيق الفلتر على أي صفحة</item>
+        <item quantity="one">تم تطبيق الفلتر على صفحة واحدة</item>
+        <item quantity="two">تم تطبيق الفلتر على الصفحتين</item>
+        <item quantity="few">تم تطبيق الفلتر على كل الصفحات (%d صفحات)</item>
+        <item quantity="many">تم تطبيق الفلتر على كل الصفحات (%d صفحة)</item>
+        <item quantity="other">تم تطبيق الفلتر على كل الصفحات (%d صفحة)</item>
+    </plurals>
     <string name="rename_folder">إعادة تسمية المجلد</string>
     <string name="delete_folder">حذف المجلد</string>
     <string name="delete_folder_title">حذف المجلد؟</string>
     <string name="delete_folder_message">هل تريد حذف المجلد \"%s\"؟ ستبقى المستندات الموجودة بداخله في قسم الكل.</string>
     <string name="full_page">الصفحة كاملة</string>
     <string name="page_content_desc">صفحة %d</string>
+
+    <!-- Orientation auto-fix -->
+    <string name="auto_fix_orientation">تصحيح الصفحات المقلوبة</string>
+    <string name="auto_fix_orientation_desc">يفحص صفحات الماسح الذكي على جهازك ويعدل الصفحات العربية أو الإنجليزية المقلوبة تلقائياً</string>
+    <plurals name="orientation_fixed_count">
+        <item quantity="zero">لم يتم تعديل أي صفحة</item>
+        <item quantity="one">تم تعديل اتجاه صفحة مقلوبة</item>
+        <item quantity="two">تم تعديل اتجاه صفحتين مقلوبتين</item>
+        <item quantity="few">تم تعديل اتجاه %d صفحات مقلوبة</item>
+        <item quantity="many">تم تعديل اتجاه %d صفحة مقلوبة</item>
+        <item quantity="other">تم تعديل اتجاه %d صفحة مقلوبة</item>
+    </plurals>
+    <string name="rotate_all_180">قلب الكل 180°</string>
+    <plurals name="rotated_all_count">
+        <item quantity="zero">لم يتم قلب أي صفحة</item>
+        <item quantity="one">تم قلب صفحة واحدة 180°</item>
+        <item quantity="two">تم قلب صفحتين 180°</item>
+        <item quantity="few">تم قلب %d صفحات 180°</item>
+        <item quantity="many">تم قلب %d صفحة 180°</item>
+        <item quantity="other">تم قلب %d صفحة 180°</item>
+    </plurals>
+
+    <!-- Error feedback -->
+    <string name="edit_failed">تعذر تطبيق هذا التعديل ولم تتغير الصفحة.</string>
+    <string name="redact_failed">فشل التعتيم ولم تتغير الصفحة. لا تشاركها قبل نجاح التعتيم.</string>
+    <string name="pdf_import_password">هذا الملف محمي بكلمة مرور. أزل كلمة المرور ثم حاول مرة أخرى.</string>
+    <string name="add_pages_failed">تعذر إضافة الصفحات المحددة.</string>
+    <string name="biometric_lock_disabled_no_security">تم إيقاف قفل التطبيق لأن الجهاز لم يعد عليه قفل شاشة.</string>
+
+    <!-- Open-source licenses -->
+    <string name="open_source_licenses">تراخيص المصادر المفتوحة</string>
+    <string name="open_source_licenses_intro">يتضمن Frscan المكونات مفتوحة المصدر التالية، وكل مكون مستخدم وفق الترخيص المذكور بجانبه.</string>
 </resources>

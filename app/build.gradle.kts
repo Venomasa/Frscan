@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -13,10 +15,32 @@ android {
         applicationId = "com.frscan.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.4.0"
+        versionCode = 9
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Release signing must never change silently: Android refuses in-place upgrades
+    // signed with a different certificate. The keystore is resolved explicitly from
+    // local.properties (frscan.signing.*) and otherwise from the historical key at
+    // <user.home>/.android/debug.keystore, independent of ANDROID_USER_HOME.
+    val localProps = Properties().apply {
+        val f = rootProject.file("local.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    val releaseStoreFile = file(
+        localProps.getProperty("frscan.signing.storeFile")
+            ?: "${System.getProperty("user.home")}/.android/debug.keystore"
+    )
+
+    signingConfigs {
+        create("release") {
+            storeFile = releaseStoreFile
+            storePassword = localProps.getProperty("frscan.signing.storePassword") ?: "android"
+            keyAlias = localProps.getProperty("frscan.signing.keyAlias") ?: "androiddebugkey"
+            keyPassword = localProps.getProperty("frscan.signing.keyPassword") ?: "android"
+        }
     }
 
     buildTypes {
@@ -27,7 +51,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
+            // Tesseract ships native libraries; release APKs only carry the ARM builds
+            // phones use (debug builds keep x86/x86_64 for emulators).
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
         }
     }
 
@@ -49,11 +78,28 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        // Compress the bundled OCR native libraries inside the APK: Frscan ships as a direct
+        // GitHub download, so download size matters more than the one-time extraction on install.
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 }
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Fail fast instead of letting the build tools generate a fresh key (which would
+// make every existing installation unable to update).
+tasks.matching { it.name == "packageRelease" }.configureEach {
+    doFirst {
+        val store = android.signingConfigs.getByName("release").storeFile
+        check(store != null && store.exists()) {
+            "Release keystore not found at ${store?.absolutePath}. Restore the original keystore " +
+                "or set frscan.signing.* in local.properties."
+        }
+    }
 }
 
 dependencies {
@@ -83,6 +129,7 @@ dependencies {
     implementation("androidx.fragment:fragment-ktx:1.8.2")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

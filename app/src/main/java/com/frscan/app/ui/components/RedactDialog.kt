@@ -190,7 +190,7 @@ fun RedactDialog(
                                 .align(Alignment.Center)
                         ) {
                             Image(
-                                bitmap = previewBitmap.asImageBitmap(),
+                                bitmap = remember(previewBitmap) { previewBitmap.asImageBitmap() },
                                 contentDescription = null,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier

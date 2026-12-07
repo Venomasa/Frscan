@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
@@ -42,7 +43,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -88,6 +91,7 @@ fun SettingsScreen(
     val prefs by viewModel.prefs.collectAsState()
     val storageStats by viewModel.storageStats.collectAsState()
     var checkingUpdate by remember { mutableStateOf(false) }
+    var showLicenses by remember { mutableStateOf(false) }
 
     fun selectLanguage(target: AppLanguage) {
         if (target == prefs.language) return
@@ -232,6 +236,29 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.auto_fix_orientation),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = stringResource(R.string.auto_fix_orientation_desc),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = prefs.autoFixOrientation,
+                        onCheckedChange = viewModel::setAutoFixOrientation
+                    )
+                }
 
                 Spacer(Modifier.height(6.dp))
                 Text(stringResource(R.string.default_pdf_size), style = MaterialTheme.typography.labelLarge)
@@ -444,6 +471,11 @@ fun SettingsScreen(
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.developer_linkedin))
                     }
+                    OutlinedButton(onClick = { showLicenses = true }) {
+                        Icon(Icons.Default.Gavel, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.open_source_licenses))
+                    }
                 }
 
                 Text(
@@ -454,6 +486,54 @@ fun SettingsScreen(
             }
         }
     }
+
+    if (showLicenses) {
+        OpenSourceLicensesDialog(onDismiss = { showLicenses = false })
+    }
+}
+
+/** Bundled third-party native components (names and license identifiers are not translated). */
+private val THIRD_PARTY_COMPONENTS = listOf(
+    "Tesseract OCR 5.5.1" to "Apache License 2.0",
+    "Tesseract4Android 4.9.0" to "Apache License 2.0",
+    "tessdata_fast (ara, eng)" to "Apache License 2.0",
+    "Leptonica 1.85.0" to "BSD 2-Clause License",
+    "libjpeg (IJG)" to "Independent JPEG Group License",
+    "libpng" to "PNG Reference Library License"
+)
+
+@Composable
+private fun OpenSourceLicensesDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Gavel, contentDescription = null) },
+        title = { Text(stringResource(R.string.open_source_licenses)) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.open_source_licenses_intro),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                THIRD_PARTY_COMPONENTS.forEach { (name, license) ->
+                    Column {
+                        Text(text = name, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = license,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        }
+    )
 }
 
 @Composable

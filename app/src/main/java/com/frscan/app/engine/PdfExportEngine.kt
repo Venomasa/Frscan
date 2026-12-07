@@ -20,6 +20,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -122,7 +123,23 @@ class PdfExportEngine(
     ): ExportResult = withContext(Dispatchers.IO) {
         require(pages.isNotEmpty()) { "Document has no pages" }
 
-        val exportDir = File(storage.exportsCacheDir, "job_${System.currentTimeMillis()}").apply { mkdirs() }
+        val exportDir = File(storage.exportsCacheDir, "job_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+            .apply { mkdirs() }
+        try {
+            exportInto(exportDir, title, pages, options)
+        } catch (t: Throwable) {
+            // Never leave half-written PDFs/JPEGs behind in the share cache
+            exportDir.deleteRecursively()
+            throw t
+        }
+    }
+
+    private fun exportInto(
+        exportDir: File,
+        title: String,
+        pages: List<PageEntity>,
+        options: ExportOptions
+    ): ExportResult {
         val safeName = sanitizeFileName(title)
 
         val targetKb: Int? = when (options.preset) {
@@ -158,7 +175,7 @@ class PdfExportEngine(
             }
 
             val exceeded = targetKb != null && totalBytes > targetKb.toLong() * 1024L
-            return@withContext ExportResult(
+            return ExportResult(
                 files = jpgFiles,
                 mimeType = "image/jpeg",
                 totalBytes = totalBytes,
@@ -185,7 +202,7 @@ class PdfExportEngine(
         }
 
         val exceeded = targetKb != null && writtenBytes > targetKb.toLong() * 1024L
-        ExportResult(
+        return ExportResult(
             files = listOf(pdfFile),
             mimeType = "application/pdf",
             totalBytes = writtenBytes,
@@ -357,7 +374,7 @@ class PdfExportEngine(
                 }
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: continue
+                    ?: throw IOException("MediaStore refused to create ${file.name} in Downloads")
                 try {
                     val outStream = resolver.openOutputStream(uri)
                         ?: throw IOException("Unable to open MediaStore output stream")

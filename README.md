@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
-    <img src="https://img.shields.io/badge/Download-APK%202.95%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Download-APK%2011.22%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.4.0-0F172A?style=flat-square" alt="Version 1.4.0" />
+  <img src="https://img.shields.io/badge/Version-1.5.0-0F172A?style=flat-square" alt="Version 1.5.0" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -15,7 +15,7 @@
   </a>
 </p>
 
-Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Compose for fast, offline-first scanning without ads, accounts, trackers, or watermarks. All documents stay strictly on your device; the only network request is an optional check against GitHub Releases for app updates.
+Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Compose for fast, offline-first scanning without ads, accounts, trackers, or watermarks. All documents stay strictly on your device and are excluded from cloud backups; the only network request is an optional check against GitHub Releases for app updates.
 
 ---
 
@@ -27,15 +27,19 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
     <td>Uses Google ML Kit Document Scanner with an automatic fallback and a portrait-locked Direct Camera mode that prevents accidental 180-degree flips on flat desks.</td>
   </tr>
   <tr>
-    <td width="270"><img src="docs/icons/compress.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Edge Detection &amp; 4-Corner Crop</strong></td>
-    <td>Detects document boundaries using median border sampling and Convex Hull 4-corner fitting, with an interactive perspective cropper featuring a live magnifier loupe.</td>
+    <td width="270"><img src="docs/icons/orientation.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Upside-Down Page Auto-Fix</strong></td>
+    <td>Detects smart-scanner pages that arrive upside down (common with Arabic text), confirms each one on-device with bundled Arabic and English Tesseract OCR models, and turns it upright non-destructively with a one-tap Undo.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/crop.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Edge Detection &amp; 4-Corner Crop</strong></td>
+    <td>Detects document boundaries using median border sampling, Sobel edges, and Convex Hull 4-corner fitting, with an interactive perspective cropper featuring a live magnifier loupe.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/id-card.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>ID Card A4 Mode</strong></td>
     <td>Captures front and back sides and composes them onto a single print-ready A4 sheet preserving standard ISO/IEC 7810 ID-1 proportions.</td>
   </tr>
   <tr>
-    <td width="270"><img src="docs/icons/pdf.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Exact Target-Size PDF Compression</strong></td>
+    <td width="270"><img src="docs/icons/compress.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Exact Target-Size PDF Compression</strong></td>
     <td>Streams pages through a custom pure-Kotlin PDF 1.4 <code>/DCTDecode</code> writer with stepped presets for under 500 KB, 1 MB, 2 MB, or a custom KB budget.</td>
   </tr>
   <tr>
@@ -43,8 +47,8 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
     <td>Tiles customizable diagonal text across sensitive scans (such as ID cards) using native Android HarfBuzz text shaping for full Arabic and Latin support.</td>
   </tr>
   <tr>
-    <td width="270"><img src="docs/icons/pdf.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Import Existing PDFs</strong></td>
-    <td>Renders existing PDF files locally via <code>PdfRenderer</code> so you can compress large PDFs, apply watermarks, reorder, or remove pages without external tools.</td>
+    <td width="270"><img src="docs/icons/pdf-import.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Import Existing PDFs</strong></td>
+    <td>Renders existing PDF files locally at 300 DPI via <code>PdfRenderer</code> so you can compress large PDFs, apply watermarks, reorder, or remove pages without external tools. Open PDFs straight from a file manager too.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/share-in.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>System Share Target</strong></td>
@@ -86,13 +90,15 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
 
 - **UI:** Kotlin `2.0.21`, Jetpack Compose (Material 3), Navigation Compose, Coil
 - **Storage:** Room (SQLite) + Jetpack DataStore Preferences + scoped internal file storage (`filesDir/scans/`)
-- **Image & PDF Engines (Zero Native Blobs):**
+- **Image & PDF Engines (pure Kotlin / Android framework):**
   - `MinimalPdfWriter`: pure-Kotlin PDF 1.4 JPEG pass-through writer (`/DCTDecode`, exact byte-offset `xref`)
-  - `AutoDocumentDetector`: Sobel gradient + background-contrast corner estimator
+  - `AutoDocumentDetector`: median border contrast + Sobel edges + Convex Hull 4-corner fitting
   - `PerspectiveCropEngine`: 4-point warp via `android.graphics.Matrix.setPolyToPoly`
   - `RedactEngine` &amp; `BookSplitEngine`: irreversible blackout/mosaic redaction and RTL/LTR spread splitting
   - `ImageFilterEngine`: non-destructive `ColorMatrix` filters (Original, Enhanced, B&W Crisp, Grayscale)
   - `PdfImportEngine`: local page rendering via `android.graphics.pdf.PdfRenderer`
+  - `TextOrientationDetector`: deskewed baseline-asymmetry voting that settles upright and text-free pages in milliseconds
+- **On-device OCR (the only native code):** Tesseract `5.5.1` via Tesseract4Android with `tessdata_fast` Arabic + English models, used solely by `PageOrientationCorrector` to confirm upside-down pages before flipping them (`arm64-v8a` and `armeabi-v7a`)
   - `UpdateChecker` &amp; `ReleaseNotesParser`: dynamic SemVer + Markdown release notes parser for GitHub Releases
 - **Build:** AGP `8.5.2`, `compileSdk 34`, `minSdk 24`, R8 code + resource shrinking
 
@@ -100,16 +106,36 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
 
 ## Build from Source
 
-Requires JDK 17 and Android SDK 34.
+Requires JDK 17, Android SDK 34, and Gradle 8.7 (the repository does not ship a Gradle wrapper).
 
 ```bash
 git clone https://github.com/Venomasa/Frscan.git
 cd Frscan
-# Set sdk.dir in local.properties, then build:
+# 1. Set sdk.dir in local.properties
+# 2. Optional: point the release build at your own keystore in local.properties
+#    frscan.signing.storeFile=/path/to/release.keystore
+#    frscan.signing.storePassword=...
+#    frscan.signing.keyAlias=...
+#    frscan.signing.keyPassword=...
 gradle testDebugUnitTest assembleRelease
 ```
 
-The release APK is generated at `app/build/outputs/apk/release/app-release.apk`.
+Without the `frscan.signing.*` keys, the release build is signed with the local debug keystore (`~/.android/debug.keystore`). The release APK is generated at `app/build/outputs/apk/release/app-release.apk`.
+
+---
+
+## Third-Party Components
+
+Frscan's own code is MIT licensed. The release APK also bundles these open-source components, listed in-app under Settings, Open-source licenses:
+
+| Component | Version | License |
+| --- | --- | --- |
+| [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) | 5.5.1 | Apache 2.0 |
+| [Tesseract4Android](https://github.com/adaptech-cz/Tesseract4Android) | 4.9.0 | Apache 2.0 |
+| [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) (`ara`, `eng`) | main | Apache 2.0 |
+| [Leptonica](http://www.leptonica.org/) | 1.85.0 | BSD 2-Clause |
+| libjpeg (IJG) | bundled with Tesseract4Android | IJG License |
+| libpng | bundled with Tesseract4Android | PNG Reference Library License |
 
 ---
 

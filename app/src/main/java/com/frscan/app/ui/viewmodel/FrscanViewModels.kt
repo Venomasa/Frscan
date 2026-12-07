@@ -1,9 +1,14 @@
 package com.frscan.app.ui.viewmodel
 
+import android.content.Context
 import android.net.Uri
+import androidx.annotation.PluralsRes
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.frscan.app.OrientationNotice
+import com.frscan.app.R
 import com.frscan.app.data.db.DocumentEntity
 import com.frscan.app.data.db.DocumentWithMeta
 import com.frscan.app.data.db.FolderEntity
@@ -15,7 +20,6 @@ import com.frscan.app.data.prefs.ThemeMode
 import com.frscan.app.data.prefs.UserPreferences
 import com.frscan.app.data.prefs.UserPrefsState
 import com.frscan.app.data.repository.DocumentRepository
-import com.frscan.app.data.repository.PdfImportSummary
 import com.frscan.app.data.storage.PreparedCropSource
 import com.frscan.app.data.storage.StorageStats
 import com.frscan.app.engine.ExportOptions
@@ -25,14 +29,18 @@ import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.PageFilterType
 import com.frscan.app.engine.PdfExportEngine
 import com.frscan.app.engine.PdfImportEngine
+import com.frscan.app.engine.PdfPasswordProtectedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -40,21 +48,61 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
+/** Locale-independent user message resolved by the UI (keeps Context out of ViewModels). */
+sealed interface UiMessage {
+    data class Text(@StringRes val res: Int, val args: List<Any> = emptyList()) : UiMessage
+    data class Plural(@PluralsRes val res: Int, val count: Int, val args: List<Any> = listOf(count)) : UiMessage
+
+    fun resolve(context: Context): String = when (this) {
+        is Text -> context.getString(res, *args.toTypedArray())
+        is Plural -> context.resources.getQuantityString(res, count, *args.toTypedArray())
+    }
+}
+
+/**
+ * One-shot results delivered through a buffered channel owned by the ViewModel, so they survive
+ * configuration changes (rotation, dark-mode switch) instead of landing in a disposed composition.
+ */
+sealed interface HomeEvent {
+    data class CropReady(val source: PreparedCropSource) : HomeEvent
+    data class OpenDocument(val docId: Long) : HomeEvent
+    data class Message(val message: UiMessage) : HomeEvent
+    data object ClearIdCardInputs : HomeEvent
+}
+
+sealed interface DocumentEvent {
+    data class Message(val message: UiMessage) : DocumentEvent
+    data class OpenDocument(val docId: Long) : DocumentEvent
+    data class ScrollToPage(val index: Int) : DocumentEvent
+    data object ScrollToEnd : DocumentEvent
+    data object DocumentDeleted : DocumentEvent
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel(
     private val repository: DocumentRepository,
     private val preferences: UserPreferences,
     val prefs: StateFlow<UserPrefsState>,
     val exportEngine: PdfExportEngine,
-    private val pdfImportEngine: PdfImportEngine
+    private val pdfImportEngine: PdfImportEngine,
+    private val orientationNotice: MutableStateFlow<OrientationNotice?>
 ) : ViewModel() {
 
     private val selectedFolderId = MutableStateFlow<Long?>(null)
     private val searchQuery = MutableStateFlow("")
     private val activeJobs = AtomicInteger(0)
     private val isBusy = MutableStateFlow(false)
+    private val eventChannel = Channel<HomeEvent>(Channel.BUFFERED)
+    val events: Flow<HomeEvent> = eventChannel.receiveAsFlow()
 
-    private inline fun runBusyJob(crossinline block: suspend () -> Unit) {
+    private fun emit(event: HomeEvent) {
+        eventChannel.trySend(event)
+    }
+
+    private inline fun runBusyJob(
+        failure: UiMessage? = null,
+        crossinline block: suspend () -> Unit
+    ) {
         viewModelScope.launch {
             isBusy.value = activeJobs.incrementAndGet() > 0
             try {
@@ -62,7 +110,8 @@ class HomeViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
-                // Prevent unhandled storage/security/OOM errors from crashing the process
+                // Storage/security/OOM errors must never crash the process; tell the user instead
+                failure?.let { emit(HomeEvent.Message(it)) }
             } finally {
                 isBusy.value = activeJobs.decrementAndGet().coerceAtLeast(0) > 0
             }
@@ -98,130 +147,113 @@ class HomeViewModel(
     }
 
     fun createFolder(name: String) {
-        viewModelScope.launch { runCatching { repository.createFolder(name) } }
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.createFolder(name) }
     }
 
     fun renameFolder(folderId: Long, newName: String) {
-        viewModelScope.launch { runCatching { repository.renameFolder(folderId, newName) } }
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.renameFolder(folderId, newName) }
     }
 
     fun deleteFolder(folderId: Long) {
-        viewModelScope.launch {
-            runCatching {
-                repository.deleteFolder(folderId)
-                if (selectedFolderId.value == folderId) {
-                    selectedFolderId.value = null
-                }
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) {
+            repository.deleteFolder(folderId)
+            if (selectedFolderId.value == folderId) {
+                selectedFolderId.value = null
             }
         }
     }
 
-    fun prepareTempCrop(
-        uri: Uri,
-        lockPortrait: Boolean,
-        onPrepared: (PreparedCropSource?) -> Unit
-    ) {
-        runBusyJob {
-            val prepared = try {
-                repository.prepareTempImageForCrop(uri, lockPortrait)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
-            }
-            onPrepared(prepared)
+    fun prepareTempCrop(uri: Uri, lockPortrait: Boolean) {
+        runBusyJob(UiMessage.Text(R.string.scan_failed)) {
+            val prepared = repository.prepareTempImageForCrop(uri, lockPortrait)
+            emit(
+                if (prepared != null) HomeEvent.CropReady(prepared)
+                else HomeEvent.Message(UiMessage.Text(R.string.scan_failed))
+            )
         }
     }
 
-    fun createDocumentFromCroppedFile(
-        title: String,
-        sourceFile: File,
-        quad: NormalizedQuad,
-        onCreated: (Long?) -> Unit
-    ) {
-        runBusyJob {
-            val id = try {
-                repository.createDocumentFromCroppedFile(
-                    title = title,
-                    sourceFile = sourceFile,
-                    quad = quad,
-                    folderId = selectedFolderId.value,
-                    applyEnhancedFilter = true
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
-            }
-            onCreated(id)
+    fun createDocumentFromCroppedFile(title: String, sourceFile: File, quad: NormalizedQuad) {
+        runBusyJob(UiMessage.Text(R.string.scan_failed)) {
+            val id = repository.createDocumentFromCroppedFile(
+                title = title,
+                sourceFile = sourceFile,
+                quad = quad,
+                folderId = selectedFolderId.value,
+                applyEnhancedFilter = true
+            )
+            emit(openOrFail(id, R.string.scan_failed))
         }
     }
 
+    /**
+     * @param fromSmartScanner true for ML Kit Document Scanner output, which is the only source the
+     *   upside-down auto-fix inspects (gallery uses EXIF, Direct Camera locks portrait).
+     */
     fun createDocumentFromUris(
         title: String,
         uris: List<Uri>,
         autoEnhance: Boolean = false,
         applyExif: Boolean = true,
         lockPortrait: Boolean = false,
-        onCreated: (Long?) -> Unit
+        fromSmartScanner: Boolean = false
     ) {
-        runBusyJob {
-            val id = try {
-                repository.createDocumentFromUris(
-                    title = title,
-                    uris = uris,
-                    folderId = selectedFolderId.value,
-                    autoEnhance = autoEnhance,
-                    applyExif = applyExif,
-                    lockPortrait = lockPortrait
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
+        runBusyJob(UiMessage.Text(R.string.scan_failed)) {
+            val outcome = repository.createDocumentFromUris(
+                title = title,
+                uris = uris,
+                folderId = selectedFolderId.value,
+                autoEnhance = autoEnhance,
+                applyExif = applyExif,
+                lockPortrait = lockPortrait,
+                detectOrientation = fromSmartScanner && prefs.value.autoFixOrientation
+            )
+            if (outcome == null) {
+                emit(HomeEvent.Message(UiMessage.Text(R.string.scan_failed)))
+            } else {
+                if (outcome.autoRotatedPageIds.isNotEmpty()) {
+                    orientationNotice.value = OrientationNotice(outcome.docId, outcome.autoRotatedPageIds)
+                }
+                emit(HomeEvent.OpenDocument(outcome.docId))
             }
-            onCreated(id)
         }
     }
 
-    fun importPdfDocument(
-        pdfUri: Uri,
-        onResult: (PdfImportSummary?) -> Unit
-    ) {
-        runBusyJob {
+    fun importPdfDocument(pdfUri: Uri) {
+        runBusyJob(UiMessage.Text(R.string.pdf_import_failed)) {
             val summary = try {
                 repository.importPdfDocument(
                     pdfImportEngine = pdfImportEngine,
                     pdfUri = pdfUri,
                     folderId = selectedFolderId.value
                 )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
+            } catch (_: PdfPasswordProtectedException) {
+                emit(HomeEvent.Message(UiMessage.Text(R.string.pdf_import_password)))
+                return@runBusyJob
             }
-            onResult(summary)
+            if (summary == null) {
+                emit(HomeEvent.Message(UiMessage.Text(R.string.pdf_import_failed)))
+                return@runBusyJob
+            }
+            if (summary.wasTruncated) {
+                emit(
+                    HomeEvent.Message(
+                        UiMessage.Text(R.string.pdf_import_truncated, listOf(summary.importedPages, summary.totalPages))
+                    )
+                )
+            }
+            emit(HomeEvent.OpenDocument(summary.docId))
         }
     }
 
-    fun mergeDocuments(
-        sourceDocIds: List<Long>,
-        mergedTitle: String,
-        onMerged: (Long?) -> Unit
-    ) {
-        runBusyJob {
-            val id = try {
-                repository.mergeDocuments(
-                    sourceDocIds = sourceDocIds,
-                    mergedTitle = mergedTitle,
-                    folderId = selectedFolderId.value
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
-            }
-            onMerged(id)
+    fun mergeDocuments(sourceDocIds: List<Long>, mergedTitle: String) {
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) {
+            val id = repository.mergeDocuments(
+                sourceDocIds = sourceDocIds,
+                mergedTitle = mergedTitle,
+                folderId = selectedFolderId.value
+            )
+            emit(openOrFail(id, R.string.edit_failed))
         }
     }
 
@@ -232,12 +264,11 @@ class HomeViewModel(
         frontApplyExif: Boolean = true,
         frontLockPortrait: Boolean = false,
         backApplyExif: Boolean = true,
-        backLockPortrait: Boolean = false,
-        onCreated: (Long?) -> Unit
+        backLockPortrait: Boolean = false
     ) {
-        runBusyJob {
-            val id = try {
-                repository.createIdCardDocument(
+        runBusyJob(UiMessage.Text(R.string.scan_failed)) {
+            try {
+                val id = repository.createIdCardDocument(
                     title = title,
                     frontUri = frontUri,
                     backUri = backUri,
@@ -247,25 +278,23 @@ class HomeViewModel(
                     backApplyExif = backApplyExif,
                     backLockPortrait = backLockPortrait
                 )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
+                emit(openOrFail(id, R.string.scan_failed))
+            } finally {
+                emit(HomeEvent.ClearIdCardInputs)
             }
-            onCreated(id)
         }
     }
 
     fun renameDocument(docId: Long, newTitle: String) {
-        viewModelScope.launch { runCatching { repository.renameDocument(docId, newTitle) } }
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.renameDocument(docId, newTitle) }
     }
 
     fun moveDocument(docId: Long, folderId: Long?) {
-        viewModelScope.launch { runCatching { repository.moveDocument(docId, folderId) } }
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.moveDocument(docId, folderId) }
     }
 
     fun deleteDocument(docId: Long) {
-        viewModelScope.launch { runCatching { repository.deleteDocument(docId) } }
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.deleteDocument(docId) }
     }
 
     suspend fun getPagesForExport(docId: Long): List<PageEntity> = repository.getPages(docId)
@@ -274,12 +303,16 @@ class HomeViewModel(
         return exportEngine.exportDocument(title, pages, options)
     }
 
+    private fun openOrFail(docId: Long?, @StringRes failure: Int): HomeEvent =
+        if (docId != null) HomeEvent.OpenDocument(docId) else HomeEvent.Message(UiMessage.Text(failure))
+
     class Factory(
         private val repository: DocumentRepository,
         private val preferences: UserPreferences,
         private val prefsState: StateFlow<UserPrefsState>,
         private val exportEngine: PdfExportEngine,
-        private val pdfImportEngine: PdfImportEngine
+        private val pdfImportEngine: PdfImportEngine,
+        private val orientationNotice: MutableStateFlow<OrientationNotice?>
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -288,7 +321,8 @@ class HomeViewModel(
                 preferences,
                 prefsState,
                 exportEngine,
-                pdfImportEngine
+                pdfImportEngine,
+                orientationNotice
             ) as T
         }
     }
@@ -297,7 +331,9 @@ class HomeViewModel(
 class DocumentViewModel(
     private val docId: Long,
     private val repository: DocumentRepository,
-    val exportEngine: PdfExportEngine
+    val exportEngine: PdfExportEngine,
+    private val prefs: StateFlow<UserPrefsState>,
+    private val orientationNotice: MutableStateFlow<OrientationNotice?>
 ) : ViewModel() {
 
     val document: StateFlow<DocumentEntity?> = repository.observeDocument(docId)
@@ -311,7 +347,19 @@ class DocumentViewModel(
     private val isProcessing = MutableStateFlow(false)
     val processing: StateFlow<Boolean> = isProcessing.asStateFlow()
 
-    private inline fun runSerializedMutation(crossinline block: suspend () -> Unit) {
+    private val eventChannel = Channel<DocumentEvent>(Channel.BUFFERED)
+    val events: Flow<DocumentEvent> = eventChannel.receiveAsFlow()
+
+    private fun emit(event: DocumentEvent) {
+        eventChannel.trySend(event)
+    }
+
+    private val editFailed = UiMessage.Text(R.string.edit_failed)
+
+    private inline fun runSerializedMutation(
+        failure: UiMessage = editFailed,
+        crossinline block: suspend () -> Unit
+    ) {
         viewModelScope.launch {
             isProcessing.value = activeOps.incrementAndGet() > 0
             try {
@@ -321,74 +369,74 @@ class DocumentViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
-                // Keep document viewer alive on storage/OOM failures
+                // Keep the viewer alive on storage/OOM failures, but never fail silently
+                emit(DocumentEvent.Message(failure))
             } finally {
                 isProcessing.value = activeOps.decrementAndGet().coerceAtLeast(0) > 0
             }
         }
     }
 
+    private fun failIfNot(ok: Boolean, failure: UiMessage = editFailed) {
+        if (!ok) emit(DocumentEvent.Message(failure))
+    }
+
     fun renameDocument(title: String) {
-        viewModelScope.launch { runCatching { repository.renameDocument(docId, title) } }
+        runSerializedMutation { repository.renameDocument(docId, title) }
     }
 
     fun rotatePage(pageId: Long, deltaDegrees: Int = 90) {
+        runSerializedMutation { failIfNot(repository.rotatePage(pageId, deltaDegrees)) }
+    }
+
+    fun rotateAllPages180() {
         runSerializedMutation {
-            repository.rotatePage(pageId, deltaDegrees)
+            val count = repository.rotatePages(docId, pageIds = null, deltaDegrees = 180)
+            if (count > 0) {
+                emit(DocumentEvent.Message(UiMessage.Plural(R.plurals.rotated_all_count, count)))
+            } else {
+                emit(DocumentEvent.Message(editFailed))
+            }
         }
+    }
+
+    /** Reverts an upside-down auto-fix by flipping the affected pages back. */
+    fun undoOrientationFix(pageIds: List<Long>) {
+        runSerializedMutation { repository.rotatePages(docId, pageIds, deltaDegrees = 180) }
     }
 
     fun applyFilter(pageId: Long, filterType: PageFilterType) {
-        runSerializedMutation {
-            repository.applyFilter(pageId, filterType)
-        }
+        runSerializedMutation { failIfNot(repository.applyFilter(pageId, filterType)) }
     }
 
-    fun applyFilterToAllPages(filterType: PageFilterType, onDone: (Int) -> Unit) {
+    fun applyFilterToAllPages(filterType: PageFilterType) {
         runSerializedMutation {
             val count = repository.applyFilterToAllPages(docId, filterType)
-            onDone(count)
+            if (count > 0) {
+                emit(DocumentEvent.Message(UiMessage.Plural(R.plurals.filter_applied_all, count)))
+            } else {
+                emit(DocumentEvent.Message(editFailed))
+            }
         }
     }
 
     fun applyManualCrop(pageId: Long, quad: NormalizedQuad) {
-        runSerializedMutation {
-            repository.applyManualCrop(pageId, quad)
-        }
+        runSerializedMutation { failIfNot(repository.applyManualCrop(pageId, quad)) }
     }
 
     fun applyRedactions(pageId: Long, regions: List<NormalizedRect>) {
-        runSerializedMutation {
-            repository.redactPage(pageId, regions)
-        }
+        val failure = UiMessage.Text(R.string.redact_failed)
+        runSerializedMutation(failure) { failIfNot(repository.redactPage(pageId, regions), failure) }
     }
 
-    fun splitPage(
-        pageId: Long,
-        splitRatio: Float,
-        rtlOrder: Boolean,
-        onDone: () -> Unit
-    ) {
-        runSerializedMutation {
-            val ok = repository.splitPageIntoTwo(pageId, splitRatio, rtlOrder)
-            if (ok) onDone()
-        }
+    fun splitPage(pageId: Long, splitRatio: Float, rtlOrder: Boolean) {
+        runSerializedMutation { failIfNot(repository.splitPageIntoTwo(pageId, splitRatio, rtlOrder)) }
     }
 
-    fun extractPagesToNewDocument(
-        selectedPageIds: Set<Long>,
-        newTitle: String,
-        onCreated: (Long?) -> Unit
-    ) {
+    fun extractPagesToNewDocument(selectedPageIds: Set<Long>, newTitle: String) {
         runSerializedMutation {
-            val newId = try {
-                repository.extractPagesToNewDocument(docId, selectedPageIds, newTitle)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
-            }
-            onCreated(newId)
+            val newId = repository.extractPagesToNewDocument(docId, selectedPageIds, newTitle)
+            if (newId != null) emit(DocumentEvent.OpenDocument(newId)) else emit(DocumentEvent.Message(editFailed))
         }
     }
 
@@ -397,37 +445,40 @@ class DocumentViewModel(
         autoEnhance: Boolean = false,
         applyExif: Boolean = true,
         lockPortrait: Boolean = false,
-        onAdded: (Int) -> Unit
+        fromSmartScanner: Boolean = false
     ) {
-        runSerializedMutation {
-            val added = try {
-                repository.appendPagesFromUris(
-                    docId = docId,
-                    uris = uris,
-                    autoEnhance = autoEnhance,
-                    applyExif = applyExif,
-                    lockPortrait = lockPortrait
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                0
+        val failure = UiMessage.Text(R.string.add_pages_failed)
+        runSerializedMutation(failure) {
+            val outcome = repository.appendPagesFromUris(
+                docId = docId,
+                uris = uris,
+                autoEnhance = autoEnhance,
+                applyExif = applyExif,
+                lockPortrait = lockPortrait,
+                detectOrientation = fromSmartScanner && prefs.value.autoFixOrientation
+            )
+            if (outcome.addedPages > 0) {
+                if (outcome.autoRotatedPageIds.isNotEmpty()) {
+                    orientationNotice.value = OrientationNotice(docId, outcome.autoRotatedPageIds)
+                }
+                emit(DocumentEvent.ScrollToEnd)
+            } else {
+                emit(DocumentEvent.Message(failure))
             }
-            onAdded(added)
         }
     }
 
-    fun swapPages(fromIndex: Int, toIndex: Int, onDone: () -> Unit) {
+    fun swapPages(fromIndex: Int, toIndex: Int) {
         runSerializedMutation {
             repository.swapPage(docId, fromIndex, toIndex)
-            onDone()
+            emit(DocumentEvent.ScrollToPage(toIndex))
         }
     }
 
-    fun deletePage(pageId: Long, onDocumentDeleted: () -> Unit) {
+    fun deletePage(pageId: Long) {
         runSerializedMutation {
             val docDeleted = repository.deletePage(docId, pageId)
-            if (docDeleted) onDocumentDeleted()
+            if (docDeleted) emit(DocumentEvent.DocumentDeleted)
         }
     }
 
@@ -438,11 +489,13 @@ class DocumentViewModel(
     class Factory(
         private val docId: Long,
         private val repository: DocumentRepository,
-        private val exportEngine: PdfExportEngine
+        private val exportEngine: PdfExportEngine,
+        private val prefsState: StateFlow<UserPrefsState>,
+        private val orientationNotice: MutableStateFlow<OrientationNotice?>
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return DocumentViewModel(docId, repository, exportEngine) as T
+            return DocumentViewModel(docId, repository, exportEngine, prefsState, orientationNotice) as T
         }
     }
 }
@@ -484,6 +537,10 @@ class SettingsViewModel(
 
     fun setScannerMode(mode: ScannerMode) {
         viewModelScope.launch { runCatching { preferences.setScannerMode(mode) } }
+    }
+
+    fun setAutoFixOrientation(enabled: Boolean) {
+        viewModelScope.launch { runCatching { preferences.setAutoFixOrientation(enabled) } }
     }
 
     fun setBiometricLockEnabled(enabled: Boolean) {

@@ -32,6 +32,7 @@ data class UserPrefsState(
     val defaultPageSize: PdfPageSize = PdfPageSize.A4,
     val viewAsGrid: Boolean = false,
     val scannerMode: ScannerMode = ScannerMode.SMART_MLKIT,
+    val autoFixOrientation: Boolean = true,
     val biometricLockEnabled: Boolean = false,
     val autoCheckUpdates: Boolean = true,
     val lastUpdateCheckMs: Long = 0L,
@@ -66,6 +67,7 @@ class UserPreferences(private val context: Context) {
         val DEFAULT_PAGE_SIZE = stringPreferencesKey("default_page_size")
         val VIEW_AS_GRID = booleanPreferencesKey("view_as_grid")
         val SCANNER_MODE = stringPreferencesKey("scanner_mode")
+        val AUTO_FIX_ORIENTATION = booleanPreferencesKey("auto_fix_orientation")
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
@@ -93,6 +95,7 @@ class UserPreferences(private val context: Context) {
                 viewAsGrid = prefs[Keys.VIEW_AS_GRID] ?: false,
                 scannerMode = prefs[Keys.SCANNER_MODE]?.let { runCatching { ScannerMode.valueOf(it) }.getOrNull() }
                     ?: ScannerMode.SMART_MLKIT,
+                autoFixOrientation = prefs[Keys.AUTO_FIX_ORIENTATION] ?: true,
                 biometricLockEnabled = bioEnabled,
                 autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
                 lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
@@ -124,6 +127,10 @@ class UserPreferences(private val context: Context) {
 
     suspend fun setScannerMode(mode: ScannerMode) {
         context.dataStore.edit { it[Keys.SCANNER_MODE] = mode.name }
+    }
+
+    suspend fun setAutoFixOrientation(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_FIX_ORIENTATION] = enabled }
     }
 
     suspend fun setBiometricLockEnabled(enabled: Boolean) {

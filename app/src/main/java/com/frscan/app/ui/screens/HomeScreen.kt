@@ -83,6 +83,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -123,6 +124,7 @@ import com.frscan.app.ui.components.ExportSheet
 import com.frscan.app.ui.components.FallbackCaptureDialog
 import com.frscan.app.ui.components.IdCardFlowSheet
 import com.frscan.app.ui.components.ManualCropDialog
+import com.frscan.app.ui.viewmodel.HomeEvent
 import com.frscan.app.ui.viewmodel.HomeViewModel
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.launch
@@ -233,20 +235,15 @@ fun HomeScreen(
         target: ScanTarget,
         autoEnhance: Boolean,
         applyExif: Boolean,
-        lockPortrait: Boolean = false
+        lockPortrait: Boolean = false,
+        fromSmartScanner: Boolean = false
     ) {
         if (uris.isEmpty()) return
         when (target) {
             ScanTarget.DOCUMENT -> {
                 // For single gallery photo or Direct Camera capture: detect edges & open 4-corner crop immediately
                 if (autoEnhance && uris.size == 1) {
-                    viewModel.prepareTempCrop(uris.first(), lockPortrait = lockPortrait) { prepared ->
-                        if (prepared != null) {
-                            setPendingCrop(prepared)
-                        } else {
-                            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.scan_failed)) }
-                        }
-                    }
+                    viewModel.prepareTempCrop(uris.first(), lockPortrait = lockPortrait)
                 } else {
                     val title = context.getString(R.string.default_scan_title, timestampLabel())
                     viewModel.createDocumentFromUris(
@@ -254,10 +251,9 @@ fun HomeScreen(
                         uris = uris,
                         autoEnhance = autoEnhance,
                         applyExif = applyExif,
-                        lockPortrait = lockPortrait
-                    ) { docId ->
-                        if (docId != null) onOpenDocument(docId)
-                    }
+                        lockPortrait = lockPortrait,
+                        fromSmartScanner = fromSmartScanner
+                    )
                 }
             }
             ScanTarget.ID_FRONT -> {
@@ -279,24 +275,7 @@ fun HomeScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            viewModel.importPdfDocument(uri) { summary ->
-                if (summary != null) {
-                    if (summary.wasTruncated) {
-                        scope.launch {
-                            snackbarHostState.showSnackbar(
-                                context.getString(
-                                    R.string.pdf_import_truncated,
-                                    summary.importedPages,
-                                    summary.totalPages
-                                )
-                            )
-                        }
-                    }
-                    onOpenDocument(summary.docId)
-                } else {
-                    scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.pdf_import_failed)) }
-                }
-            }
+            viewModel.importPdfDocument(uri)
         }
     }
 
@@ -306,7 +285,13 @@ fun HomeScreen(
         if (result.resultCode == Activity.RESULT_OK) {
             val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
             val uris = scanResult?.pages?.map { it.imageUri }.orEmpty()
-            handleIncomingUris(uris, activeScanTarget, autoEnhance = false, applyExif = false)
+            handleIncomingUris(
+                uris = uris,
+                target = activeScanTarget,
+                autoEnhance = false,
+                applyExif = false,
+                fromSmartScanner = true
+            )
         }
     }
 
@@ -404,30 +389,30 @@ fun HomeScreen(
         )
     }
 
+    val latestOpenDocument by rememberUpdatedState(onOpenDocument)
+    LaunchedEffect(viewModel) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is HomeEvent.CropReady -> setPendingCrop(event.source)
+                is HomeEvent.OpenDocument -> latestOpenDocument(event.docId)
+                is HomeEvent.Message -> launch {
+                    snackbarHostState.showSnackbar(event.message.resolve(context))
+                }
+                HomeEvent.ClearIdCardInputs -> {
+                    idFrontUriStr = null
+                    idBackUriStr = null
+                }
+            }
+        }
+    }
+
     LaunchedEffect(pendingSharePayload, isLocked) {
         if (isLocked) return@LaunchedEffect
         val payload = pendingSharePayload ?: return@LaunchedEffect
         onConsumeShare()
         when (payload) {
             is IncomingSharePayload.Pdf -> {
-                viewModel.importPdfDocument(payload.uri) { summary ->
-                    if (summary != null) {
-                        if (summary.wasTruncated) {
-                            scope.launch {
-                                snackbarHostState.showSnackbar(
-                                    context.getString(
-                                        R.string.pdf_import_truncated,
-                                        summary.importedPages,
-                                        summary.totalPages
-                                    )
-                                )
-                            }
-                        }
-                        onOpenDocument(summary.docId)
-                    } else {
-                        scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.pdf_import_failed)) }
-                    }
-                }
+                viewModel.importPdfDocument(payload.uri)
             }
             is IncomingSharePayload.Images -> {
                 handleIncomingUris(
@@ -792,15 +777,7 @@ fun HomeScreen(
                         frontLockPortrait = idFrontLockPortrait,
                         backApplyExif = idBackApplyExif,
                         backLockPortrait = idBackLockPortrait
-                    ) { docId ->
-                        idFrontUriStr = null
-                        idBackUriStr = null
-                        if (docId != null) {
-                            onOpenDocument(docId)
-                        } else {
-                            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.scan_failed)) }
-                        }
-                    }
+                    )
                 }
             },
             onDismiss = { showIdCardSheet = false }
@@ -966,9 +943,7 @@ fun HomeScreen(
                     title = title,
                     sourceFile = cropSource.tempFile,
                     quad = chosenQuad
-                ) { docId ->
-                    if (docId != null) onOpenDocument(docId)
-                }
+                )
             }
         )
     }
@@ -979,9 +954,7 @@ fun HomeScreen(
             otherDocs = allDocs.filter { it.id != anchor.id },
             onMerge = { selectedOtherIds, mergedTitle ->
                 mergeTarget = null
-                viewModel.mergeDocuments(listOf(anchor.id) + selectedOtherIds, mergedTitle) { newId ->
-                    if (newId != null) onOpenDocument(newId)
-                }
+                viewModel.mergeDocuments(listOf(anchor.id) + selectedOtherIds, mergedTitle)
             },
             onDismiss = { mergeTarget = null }
         )

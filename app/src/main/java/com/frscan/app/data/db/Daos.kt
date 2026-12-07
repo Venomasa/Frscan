@@ -81,7 +81,7 @@ interface PageDao {
     suspend fun insert(page: PageEntity): Long
 
     @Insert
-    suspend fun insertAll(pages: List<PageEntity>)
+    suspend fun insertAll(pages: List<PageEntity>): List<Long>
 
     @Update
     suspend fun update(page: PageEntity)
@@ -90,11 +90,11 @@ interface PageDao {
     suspend fun shiftIndicesAfter(docId: Long, afterIndex: Int)
 
     @Transaction
-    suspend fun appendPages(docId: Long, pages: List<PageEntity>) {
-        if (pages.isEmpty()) return
+    suspend fun appendPages(docId: Long, pages: List<PageEntity>): List<Long> {
+        if (pages.isEmpty()) return emptyList()
         var nextIndex = getMaxPageIndex(docId) + 1
         val indexed = pages.map { page -> page.copy(pageIndex = nextIndex++) }
-        insertAll(indexed)
+        return insertAll(indexed)
     }
 
     @Transaction

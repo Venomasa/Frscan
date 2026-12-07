@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -41,6 +42,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import com.frscan.app.data.prefs.LocaleHelper
 import com.frscan.app.data.prefs.ThemeMode
 import com.frscan.app.data.prefs.UserPreferences
@@ -49,6 +51,7 @@ import com.frscan.app.engine.BiometricLockHelper
 import com.frscan.app.ui.FrscanNavHost
 import com.frscan.app.ui.theme.FrscanTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 sealed interface IncomingSharePayload {
     data class Images(val uris: List<Uri>) : IncomingSharePayload
@@ -65,6 +68,11 @@ class MainActivity : FragmentActivity() {
         private const val KEY_BG_ELAPSED = "state_bg_elapsed"
         private const val KEY_COLD_LOCK_DONE = "state_cold_lock_done"
         private const val KEY_UNLOCKED_SESSION = "state_unlocked_session"
+        private const val KEY_PENDING_SHORTCUT = "state_pending_shortcut"
+        private const val KEY_PENDING_SHARE_KIND = "state_pending_share_kind"
+        private const val KEY_PENDING_SHARE_URIS = "state_pending_share_uris"
+        private const val SHARE_KIND_PDF = "pdf"
+        private const val SHARE_KIND_IMAGES = "images"
     }
 
     private val pendingShortcutAction = MutableStateFlow<String?>(null)
@@ -84,6 +92,35 @@ class MainActivity : FragmentActivity() {
         outState.putLong(KEY_BG_ELAPSED, backgroundedAtElapsedMs)
         outState.putBoolean(KEY_COLD_LOCK_DONE, hasEvaluatedColdStartLock)
         outState.putBoolean(KEY_UNLOCKED_SESSION, hasUnlockedThisSession)
+        // A share or shortcut that arrived while locked must survive rotation / process recreation
+        pendingShortcutAction.value?.let { outState.putString(KEY_PENDING_SHORTCUT, it) }
+        when (val payload = pendingSharePayload.value) {
+            is IncomingSharePayload.Pdf -> {
+                outState.putString(KEY_PENDING_SHARE_KIND, SHARE_KIND_PDF)
+                outState.putParcelableArrayList(KEY_PENDING_SHARE_URIS, arrayListOf(payload.uri))
+            }
+            is IncomingSharePayload.Images -> {
+                outState.putString(KEY_PENDING_SHARE_KIND, SHARE_KIND_IMAGES)
+                outState.putParcelableArrayList(KEY_PENDING_SHARE_URIS, ArrayList(payload.uris))
+            }
+            null -> Unit
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun restorePendingIntents(state: Bundle) {
+        pendingShortcutAction.value = state.getString(KEY_PENDING_SHORTCUT)
+        val kind = state.getString(KEY_PENDING_SHARE_KIND) ?: return
+        val uris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            state.getParcelableArrayList(KEY_PENDING_SHARE_URIS, Uri::class.java)
+        } else {
+            state.getParcelableArrayList(KEY_PENDING_SHARE_URIS)
+        }.orEmpty()
+        if (uris.isEmpty()) return
+        pendingSharePayload.value = when (kind) {
+            SHARE_KIND_PDF -> IncomingSharePayload.Pdf(uris.first())
+            else -> IncomingSharePayload.Images(uris)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -95,6 +132,7 @@ class MainActivity : FragmentActivity() {
             backgroundedAtElapsedMs = savedInstanceState.getLong(KEY_BG_ELAPSED, 0L)
             hasEvaluatedColdStartLock = savedInstanceState.getBoolean(KEY_COLD_LOCK_DONE, false)
             hasUnlockedThisSession = savedInstanceState.getBoolean(KEY_UNLOCKED_SESSION, false)
+            restorePendingIntents(savedInstanceState)
         } else {
             captureIncomingIntent(intent)
             if (UserPreferences.isBiometricLockEnabledSync(this)) {
@@ -347,8 +385,15 @@ class MainActivity : FragmentActivity() {
     private fun triggerUnlockPrompt() {
         when (BiometricLockHelper.checkAvailability(this)) {
             BiometricAvailability.NOT_ENROLLED_OR_UNSUPPORTED -> {
+                // The device no longer has a screen lock or biometrics: the app lock cannot protect
+                // anything, so turn it off visibly instead of silently pretending to be locked
                 isLocked = false
                 hasUnlockedThisSession = true
+                val preferences = (application as FrscanApp).container.preferences
+                lifecycleScope.launch {
+                    runCatching { preferences.setBiometricLockEnabled(false) }
+                }
+                Toast.makeText(this, R.string.biometric_lock_disabled_no_security, Toast.LENGTH_LONG).show()
                 return
             }
             BiometricAvailability.TRANSIENT_UNAVAILABLE -> {

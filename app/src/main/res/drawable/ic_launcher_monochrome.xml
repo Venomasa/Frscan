@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Single-tone themed icon (Android 13+): folded page with scan beam cut out. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M34,26 L62,26 L74,38 L74,80 C74,81.1 73.1,82 72,82 L34,82 C32.9,82 32,81.1 32,80 L32,28 C32,26.9 32.9,26 34,26 Z M36,52 L70,52 L70,55.5 L36,55.5 Z M40,42 L56,42 L56,45 L40,45 Z M40,62 L66,62 L66,65 L40,65 Z M40,70 L60,70 L60,73 L40,73 Z" />
+</vector>

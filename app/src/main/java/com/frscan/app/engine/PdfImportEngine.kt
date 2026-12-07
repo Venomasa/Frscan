@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.frscan.app.data.storage.ScanFileStorage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -20,6 +21,9 @@ import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+/** Thrown when the PDF is encrypted; PdfRenderer cannot open password-protected files. */
+class PdfPasswordProtectedException : Exception("PDF is password-protected")
 
 data class ImportedPdfData(
     val title: String,
@@ -77,6 +81,8 @@ class PdfImportEngine(
 
             val renderer = try {
                 PdfRenderer(pfd)
+            } catch (_: SecurityException) {
+                throw PdfPasswordProtectedException()
             } catch (_: IOException) {
                 // Direct PFD wasn't seekable (pipe-backed content URI); copy to seekable temp file
                 if (stagedPdfFile != null) throw IOException("Temp PDF file could not be opened")
@@ -136,6 +142,12 @@ class PdfImportEngine(
                 totalPageCount = totalPageCount,
                 wasTruncated = totalPageCount > MAX_IMPORT_PAGES
             )
+        } catch (ce: CancellationException) {
+            outFiles.forEach { it.delete() }
+            throw ce
+        } catch (pe: PdfPasswordProtectedException) {
+            outFiles.forEach { it.delete() }
+            throw pe
         } catch (_: Throwable) {
             outFiles.forEach { it.delete() }
             null

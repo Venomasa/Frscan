@@ -26,6 +26,52 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.5.0",
+            date = "2026-12-07",
+            summaryEn = "Automatically fixes upside-down Arabic and English pages, adds one-tap Undo and Flip All, and makes saving, sharing, and importing smoother and safer.",
+            summaryAr = "تصحيح تلقائي للصفحات المقلوبة في المستندات العربية والإنجليزية، مع زر تراجع فوري وقلب كل الصفحات بضغطة واحدة، وتحسينات تجعل الحفظ والمشاركة والاستيراد أكثر سلاسة وأماناً.",
+            addedEn = listOf(
+                "Automatically detects and flips upside-down Arabic and English pages right on your phone, completely offline",
+                "One-tap Undo right after an automatic flip, plus a Flip all 180° button in the page editor",
+                "New setting to turn automatic page-flip fixing on or off anytime",
+                "App icon that matches your phone wallpaper colors on Android 13 and newer",
+                "Open-source licenses page in Settings"
+            ),
+            addedAr = listOf(
+                "اكتشاف وقلب الصفحات المقلوبة تلقائياً في المستندات العربية والإنجليزية على جهازك بدون إنترنت",
+                "زر تراجع فوري بعد التصحيح التلقائي، وخيار قلب كل الصفحات 180° بضغطة واحدة داخل المحرر",
+                "خيار في الإعدادات لتشغيل أو إيقاف التصحيح التلقائي لاتجاه الصفحات في أي وقت",
+                "أيقونة تطبيق تتناسق مع ألوان خلفية جهازك على أندرويد 13 والأحدث",
+                "صفحة تراخيص المصادر المفتوحة داخل الإعدادات"
+            ),
+            improvedEn = listOf(
+                "Clear, helpful messages whenever importing, editing, or exporting runs into a problem",
+                "Open PDF files straight from your phone's Files app using Open with",
+                "Update notices wait until you return to the home screen so they never interrupt your work",
+                "Rotating your phone or switching dark mode no longer cancels or loses long imports"
+            ),
+            improvedAr = listOf(
+                "رسائل واضحة ومفهومة عند حدوث أي مشكلة أثناء الاستيراد أو التعديل أو التصدير",
+                "فتح ملفات PDF مباشرة من مدير الملفات عبر خيار الفتح باستخدام",
+                "إشعار التحديث ينتظر عودتك للشاشة الرئيسية حتى لا يقاطعك أثناء تصفح مستند",
+                "تدوير الشاشة أو تغيير المظهر لم يعد يقطع أو يضيع عمليات الاستيراد الطويلة"
+            ),
+            fixedEn = listOf(
+                "Locked (password-protected) PDFs now tell you clearly that a password is required",
+                "Safer saving during crop, hide, and book split so pages never get damaged if interrupted",
+                "Files shared to Frscan while locked are no longer lost if you rotate your phone",
+                "App lock turns itself off with a clear notice if you remove your phone's screen lock",
+                "Fixed a rare crash when closing crop, hide, or book-split previews, and kept scans out of cloud backups for privacy"
+            ),
+            fixedAr = listOf(
+                "ملفات PDF المحمية بكلمة سر توضح لك الآن أنها مقفلة بكلمة مرور بدلاً من رسالة خطأ عامة",
+                "حفظ أكثر أماناً أثناء القص والإخفاء وتقسيم الكتاب لضمان عدم تلف أي صفحة عند الانقطاع",
+                "الملفات المشتركة إلى التطبيق وهو مقفل لم تعد تضيع عند تدوير الشاشة",
+                "قفل التطبيق يتوقف تلقائياً مع تنبيه واضح إذا أزلت قفل الشاشة من إعدادات الهاتف",
+                "إصلاح توقف نادر عند إغلاق معاينة القص أو الإخفاء أو التقسيم، ومنع نسخ مستنداتك تلقائياً إلى السحابة حفاظاً على خصوصيتك"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.4.0",
             date = "2026-12-07",
             summaryEn = "In-app release history, batch filter application, full folder management, crop magnifier loupe, and Material 3 polish.",

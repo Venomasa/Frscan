@@ -33,7 +33,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -110,19 +109,10 @@ internal fun rememberDecodedPreviewBitmap(
                 }
             }.getOrNull()
         }
-        val previous = state.bitmap
+        // Displayed preview bitmaps are never recycled manually: Compose may still draw the old one
+        // during the exit/crossfade frame, and recycling it there crashes with "recycled bitmap".
+        // They are heap-backed (API 26+) or finalizer-freed, so dropping the reference is enough.
         state = DecodedPreviewState(bitmap = decoded, isLoading = false)
-        if (previous != null && previous !== decoded && !previous.isRecycled) {
-            previous.recycle()
-        }
-    }
-
-    DisposableEffect(imagePath, rotationDegrees) {
-        onDispose {
-            state.bitmap?.let { bmp ->
-                if (!bmp.isRecycled) bmp.recycle()
-            }
-        }
     }
 
     return state

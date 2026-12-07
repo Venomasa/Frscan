@@ -13,6 +13,7 @@ import com.frscan.app.engine.ImageFilterEngine
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.PageFilterType
+import com.frscan.app.engine.PageOrientationCorrector
 import com.frscan.app.engine.PerspectiveCropEngine
 import com.frscan.app.engine.RedactEngine
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +29,9 @@ data class PageFileSet(
     val originalPath: String,
     val processedPath: String,
     val thumbPath: String,
-    val appliedFilter: PageFilterType = PageFilterType.ORIGINAL
+    val appliedFilter: PageFilterType = PageFilterType.ORIGINAL,
+    /** Non-destructive display rotation chosen at import (e.g. 180 for an upside-down scan). */
+    val rotationDegrees: Int = 0
 )
 
 data class StorageStats(
@@ -45,6 +48,27 @@ class ScanFileStorage(private val context: Context) {
 
     companion object {
         private const val MAX_STORAGE_DIMENSION = 3600
+
+        /** Doc directories younger than this are never treated as orphans (import may be in flight). */
+        const val ORPHAN_DIR_MIN_AGE_MS = 6L * 60L * 60L * 1000L
+
+        /**
+         * Pure helper (unit-tested): a `doc_<id>` directory is an orphan only when its id is not in
+         * the database AND it has not been touched recently, so a document that is still being
+         * imported (row inserted after the id snapshot was taken) can never be deleted.
+         */
+        fun isOrphanDocDirectory(
+            dirName: String,
+            validDocIds: Set<Long>,
+            lastModifiedMs: Long,
+            nowMs: Long,
+            minAgeMs: Long = ORPHAN_DIR_MIN_AGE_MS
+        ): Boolean {
+            if (!dirName.startsWith("doc_")) return false
+            if (nowMs - lastModifiedMs < minAgeMs) return false
+            val id = dirName.removePrefix("doc_").toLongOrNull()
+            return id == null || id <= 0L || id !in validDocIds
+        }
 
         /**
          * Pure-Kotlin helper (unit-tested):
@@ -177,7 +201,8 @@ class ScanFileStorage(private val context: Context) {
         sourceUri: Uri,
         autoEnhance: Boolean = false,
         applyExif: Boolean = true,
-        lockPortrait: Boolean = false
+        lockPortrait: Boolean = false,
+        orientation: PageOrientationCorrector.OrientationSession? = null
     ): PageFileSet? = withContext(Dispatchers.IO) {
         val dir = docDir(docId)
         val token = UUID.randomUUID().toString().take(12)
@@ -213,19 +238,25 @@ class ScanFileStorage(private val context: Context) {
         }
 
         val targetFilter = if (autoEnhance) PageFilterType.ENHANCED else PageFilterType.ORIGINAL
+        val rotation = try {
+            if (orientation?.shouldRotate180(baseBitmap) == true) 180 else 0
+        } catch (t: Throwable) {
+            baseBitmap.recycle()
+            throw t
+        }
 
         try {
             writeJpeg(baseBitmap, origFile, quality = 96)
-            if (targetFilter == PageFilterType.ORIGINAL) {
+            if (targetFilter == PageFilterType.ORIGINAL && rotation == 0) {
                 atomicCopyFile(origFile, procFile)
                 writeThumbnail(baseBitmap, thumbFile)
             } else {
-                val enhanced = ImageFilterEngine.processBitmap(baseBitmap, targetFilter, 0)
+                val processed = ImageFilterEngine.processBitmap(baseBitmap, targetFilter, rotation)
                 try {
-                    writeJpeg(enhanced, procFile, quality = 95)
-                    writeThumbnail(enhanced, thumbFile)
+                    writeJpeg(processed, procFile, quality = 95)
+                    writeThumbnail(processed, thumbFile)
                 } finally {
-                    enhanced.recycle()
+                    processed.recycle()
                 }
             }
         } catch (t: Throwable) {
@@ -241,7 +272,8 @@ class ScanFileStorage(private val context: Context) {
             originalPath = origFile.absolutePath,
             processedPath = procFile.absolutePath,
             thumbPath = thumbFile.absolutePath,
-            appliedFilter = targetFilter
+            appliedFilter = targetFilter,
+            rotationDegrees = rotation
         )
     }
 
@@ -399,18 +431,7 @@ class ScanFileStorage(private val context: Context) {
         }
 
         try {
-            writeJpeg(cropped, origFile, quality = 96)
-            val filtered = ImageFilterEngine.processBitmap(
-                cropped,
-                PageFilterType.fromString(page.filterType),
-                rotationDegrees = 0
-            )
-            try {
-                writeJpeg(filtered, File(page.processedPath), quality = 95)
-                writeThumbnail(filtered, File(page.thumbPath))
-            } finally {
-                filtered.recycle()
-            }
+            stageAndCommitPageFiles(page, cropped)
             true
         } finally {
             cropped.recycle()
@@ -444,18 +465,7 @@ class ScanFileStorage(private val context: Context) {
         }
 
         try {
-            writeJpeg(redacted, origFile, quality = 96)
-            val filtered = ImageFilterEngine.processBitmap(
-                redacted,
-                PageFilterType.fromString(page.filterType),
-                rotationDegrees = 0
-            )
-            try {
-                writeJpeg(filtered, File(page.processedPath), quality = 95)
-                writeThumbnail(filtered, File(page.thumbPath))
-            } finally {
-                filtered.recycle()
-            }
+            stageAndCommitPageFiles(page, redacted)
             // Clear cached export artifacts so pre-redaction exports cannot linger
             exportsCacheDir.listFiles()?.forEach { file ->
                 if (!file.name.endsWith(".apk", ignoreCase = true)) {
@@ -517,15 +527,8 @@ class ScanFileStorage(private val context: Context) {
                 secondProcessed.recycle()
             }
 
-            // 2. Atomically replace existing page with first half
-            writeJpeg(firstBmp, origFile, quality = 96)
-            val firstProcessed = ImageFilterEngine.processBitmap(firstBmp, filter, 0)
-            try {
-                writeJpeg(firstProcessed, File(page.processedPath), quality = 95)
-                writeThumbnail(firstProcessed, File(page.thumbPath))
-            } finally {
-                firstProcessed.recycle()
-            }
+            // 2. Replace existing page with first half only once all of its files are fully staged
+            stageAndCommitPageFiles(page, firstBmp)
 
             PageFileSet(
                 originalPath = secondOrig.absolutePath,
@@ -542,6 +545,55 @@ class ScanFileStorage(private val context: Context) {
             firstBmp.recycle()
             secondBmp.recycle()
         }
+    }
+
+    /**
+     * Encodes the new baked original plus its processed render and thumbnail into temp files first,
+     * and only then swaps all three into place. A failure while encoding (e.g. OOM) leaves the page
+     * untouched, so the database rotation can never get out of step with the stored original.
+     */
+    private fun stageAndCommitPageFiles(page: PageEntity, bakedOriginal: Bitmap) {
+        val staged = ArrayList<Pair<File, File>>(3)
+        try {
+            staged += stageJpeg(bakedOriginal, File(page.originalPath), quality = 96)
+            val filtered = ImageFilterEngine.processBitmap(
+                bakedOriginal,
+                PageFilterType.fromString(page.filterType),
+                rotationDegrees = 0
+            )
+            try {
+                staged += stageJpeg(filtered, File(page.processedPath), quality = 95)
+                val thumb = scaleBitmapCopy(filtered, maxDim = 420)
+                try {
+                    staged += stageJpeg(thumb, File(page.thumbPath), quality = 80)
+                } finally {
+                    if (thumb !== filtered) thumb.recycle()
+                }
+            } finally {
+                filtered.recycle()
+            }
+        } catch (t: Throwable) {
+            staged.forEach { (tmp, _) -> tmp.delete() }
+            throw t
+        }
+        staged.forEach { (tmp, target) -> replaceAtomically(tmp, target) }
+    }
+
+    private fun stageJpeg(bitmap: Bitmap, target: File, quality: Int): Pair<File, File> {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, ".${target.name}.${UUID.randomUUID().toString().take(6)}.stage")
+        try {
+            FileOutputStream(tmp).use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                    throw IOException("Failed to encode JPEG to ${target.name}")
+                }
+                out.flush()
+            }
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        }
+        return tmp to target
     }
 
     fun deleteDocumentFiles(docId: Long) {
@@ -570,14 +622,18 @@ class ScanFileStorage(private val context: Context) {
     }
 
     suspend fun cleanOrphanedDocDirectories(validDocIds: Set<Long>) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
         scansRoot.listFiles()?.forEach { entry ->
-            if (entry.isDirectory && entry.name.startsWith("doc_")) {
-                val id = entry.name.removePrefix("doc_").toLongOrNull()
-                if (id == null || id <= 0L || id !in validDocIds) {
-                    entry.deleteRecursively()
-                }
+            if (entry.isDirectory && isOrphanDocDirectory(entry.name, validDocIds, newestModified(entry), now)) {
+                entry.deleteRecursively()
             }
         }
+    }
+
+    private fun newestModified(dir: File): Long {
+        var newest = dir.lastModified()
+        dir.listFiles()?.forEach { if (it.lastModified() > newest) newest = it.lastModified() }
+        return newest
     }
 
     suspend fun clearAllTempCache() = withContext(Dispatchers.IO) {
