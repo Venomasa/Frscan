@@ -1,6 +1,12 @@
 package com.frscan.app.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -301,6 +307,43 @@ fun ExportSheet(
 
             Spacer(Modifier.height(4.dp))
 
+            fun performSaveToDownloads() {
+                scope.launch {
+                    isWorking = true
+                    warningText = null
+                    statusText = null
+                    runCatching {
+                        val result = onExportRun(effectiveTitle, effectivePages, buildOptions())
+                        val saved = exportEngine.saveToDownloads(result)
+                        val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
+                        statusText = context.getString(R.string.export_ready_size, sizeStr)
+                        if (result.targetExceededWarning) {
+                            warningText = context.getString(R.string.target_exceeded_warning, sizeStr)
+                        }
+                        if (saved.isNotEmpty()) {
+                            onShowMessage(
+                                context.getString(R.string.saved_to_downloads, saved.first(), sizeStr)
+                            )
+                        } else {
+                            warningText = context.getString(R.string.export_failed)
+                        }
+                    }.onFailure {
+                        warningText = context.getString(R.string.export_failed)
+                    }
+                    isWorking = false
+                }
+            }
+
+            val storagePermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (granted) {
+                    performSaveToDownloads()
+                } else {
+                    warningText = context.getString(R.string.storage_permission_denied)
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -308,27 +351,18 @@ fun ExportSheet(
                 OutlinedButton(
                     enabled = !isWorking && effectivePages.isNotEmpty(),
                     onClick = {
-                        scope.launch {
-                            isWorking = true
-                            warningText = null
-                            statusText = null
-                            runCatching {
-                                val result = onExportRun(effectiveTitle, effectivePages, buildOptions())
-                                val saved = exportEngine.saveToDownloads(result)
-                                val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
-                                statusText = context.getString(R.string.export_ready_size, sizeStr)
-                                if (result.targetExceededWarning) {
-                                    warningText = context.getString(R.string.target_exceeded_warning, sizeStr)
-                                }
-                                if (saved.isNotEmpty()) {
-                                    onShowMessage(
-                                        context.getString(R.string.saved_to_downloads, saved.first(), sizeStr)
-                                    )
-                                }
-                            }.onFailure {
-                                warningText = context.getString(R.string.export_failed)
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.WRITE_EXTERNAL_STORAGE
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                performSaveToDownloads()
+                            } else {
+                                storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                             }
-                            isWorking = false
+                        } else {
+                            performSaveToDownloads()
                         }
                     },
                     modifier = Modifier.weight(1f)

@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CheckCircleOutline
@@ -65,6 +66,7 @@ import com.frscan.app.engine.PdfExportEngine
 import com.frscan.app.engine.ReleaseNoteSection
 import com.frscan.app.engine.ReleaseSectionKind
 import com.frscan.app.engine.UpdateChecker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -82,10 +84,21 @@ fun UpdateScreen(
     var totalBytes by remember { mutableLongStateOf(update.apkSizeBytes) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
-    var cachedApkFile by remember(update.versionTag) { mutableStateOf<File?>(null) }
+    val destApkFile = remember(update.versionTag) {
+        File(storage.exportsCacheDir, "Frscan-${update.displayVersion}.apk")
+    }
+    var cachedApkFile by remember(update.versionTag) {
+        val validExisting = destApkFile.takeIf {
+            it.exists() && it.length() >= 200_000L &&
+                (update.apkSizeBytes <= 0L || it.length() == update.apkSizeBytes)
+        }
+        mutableStateOf(validExisting)
+    }
 
-    BackHandler(enabled = !isDownloading) {
-        onSnoozeAndClose()
+    BackHandler(enabled = true) {
+        if (!isDownloading) {
+            onSnoozeAndClose()
+        }
     }
 
     fun openGitHubRelease() {
@@ -96,8 +109,10 @@ fun UpdateScreen(
 
     fun startUpdateFlow() {
         val existing = cachedApkFile
-        if (existing != null && existing.exists() && existing.length() > 200_000L) {
-            val launched = UpdateChecker.launchApkInstaller(context, existing)
+        val sizeMatches = existing != null && existing.exists() && existing.length() >= 200_000L &&
+            (update.apkSizeBytes <= 0L || existing.length() == update.apkSizeBytes)
+        if (sizeMatches) {
+            val launched = UpdateChecker.launchApkInstaller(context, existing!!)
             if (!launched) {
                 isError = false
                 statusMessage = context.getString(R.string.update_allow_install)
@@ -118,21 +133,32 @@ fun UpdateScreen(
             downloadedBytes = 0L
             totalBytes = update.apkSizeBytes
 
-            val dest = File(storage.exportsCacheDir, "Frscan-${update.displayVersion}.apk")
-            val ok = UpdateChecker.downloadApk(url, dest) { dl, tot ->
-                downloadedBytes = dl
-                if (tot > 0) totalBytes = tot
+            var lastReportedBytes = 0L
+            val ok = UpdateChecker.downloadApk(
+                url = url,
+                destFile = destApkFile,
+                expectedSizeBytes = update.apkSizeBytes,
+                expectedSha256 = update.expectedSha256
+            ) { dl, tot ->
+                if (dl - lastReportedBytes >= 64 * 1024 || (tot > 0L && dl >= tot)) {
+                    lastReportedBytes = dl
+                    scope.launch(Dispatchers.Main.immediate) {
+                        downloadedBytes = dl
+                        if (tot > 0) totalBytes = tot
+                    }
+                }
             }
             isDownloading = false
 
             if (ok) {
-                cachedApkFile = dest
-                val launched = UpdateChecker.launchApkInstaller(context, dest)
+                cachedApkFile = destApkFile
+                val launched = UpdateChecker.launchApkInstaller(context, destApkFile)
                 if (!launched) {
                     isError = false
                     statusMessage = context.getString(R.string.update_allow_install)
                 }
             } else {
+                cachedApkFile = null
                 isError = true
                 statusMessage = context.getString(R.string.update_download_failed)
             }
@@ -198,12 +224,28 @@ fun UpdateScreen(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                     ) {
-                        Text(
-                            text = "v${BuildConfig.VERSION_NAME}  ->  v${update.displayVersion}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "v${update.displayVersion}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                     }
 
                     if (update.apkSizeBytes > 0L) {

@@ -5,12 +5,16 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.WindowManager
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,7 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,11 +37,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.frscan.app.data.prefs.LocaleHelper
 import com.frscan.app.data.prefs.ThemeMode
+import com.frscan.app.data.prefs.UserPreferences
+import com.frscan.app.engine.BiometricAvailability
 import com.frscan.app.engine.BiometricLockHelper
 import com.frscan.app.ui.FrscanNavHost
 import com.frscan.app.ui.theme.FrscanTheme
@@ -55,25 +61,51 @@ class MainActivity : FragmentActivity() {
         const val ACTION_QUICK_SCAN = "com.frscan.app.ACTION_QUICK_SCAN"
         const val ACTION_QUICK_ID_CARD = "com.frscan.app.ACTION_QUICK_ID_CARD"
         private const val LOCK_TIMEOUT_MS = 20_000L
+        private const val KEY_IS_LOCKED = "state_is_locked"
+        private const val KEY_BG_ELAPSED = "state_bg_elapsed"
+        private const val KEY_COLD_LOCK_DONE = "state_cold_lock_done"
+        private const val KEY_UNLOCKED_SESSION = "state_unlocked_session"
     }
 
     private val pendingShortcutAction = MutableStateFlow<String?>(null)
     private val pendingSharePayload = MutableStateFlow<IncomingSharePayload?>(null)
     private var isLocked by mutableStateOf(false)
-    private var backgroundedAtMs: Long = 0L
+    private var backgroundedAtElapsedMs: Long = 0L
+    private var hasEvaluatedColdStartLock: Boolean = false
+    private var hasUnlockedThisSession: Boolean = false
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(LocaleHelper.wrapContext(newBase))
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_IS_LOCKED, isLocked)
+        outState.putLong(KEY_BG_ELAPSED, backgroundedAtElapsedMs)
+        outState.putBoolean(KEY_COLD_LOCK_DONE, hasEvaluatedColdStartLock)
+        outState.putBoolean(KEY_UNLOCKED_SESSION, hasUnlockedThisSession)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        captureIncomingIntent(intent)
+
+        if (savedInstanceState != null) {
+            isLocked = savedInstanceState.getBoolean(KEY_IS_LOCKED, false)
+            backgroundedAtElapsedMs = savedInstanceState.getLong(KEY_BG_ELAPSED, 0L)
+            hasEvaluatedColdStartLock = savedInstanceState.getBoolean(KEY_COLD_LOCK_DONE, false)
+            hasUnlockedThisSession = savedInstanceState.getBoolean(KEY_UNLOCKED_SESSION, false)
+        } else {
+            captureIncomingIntent(intent)
+            if (UserPreferences.isBiometricLockEnabledSync(this)) {
+                isLocked = true
+                hasEvaluatedColdStartLock = true
+            }
+        }
 
         val container = (application as FrscanApp).container
-        if (savedInstanceState == null && container.prefsState.value.biometricLockEnabled) {
-            isLocked = true
+        if (isLocked || UserPreferences.isBiometricLockEnabledSync(this)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
 
         setContent {
@@ -86,9 +118,33 @@ class MainActivity : FragmentActivity() {
                 ThemeMode.DARK -> true
             }
 
+            LaunchedEffect(prefs.isLoaded, prefs.biometricLockEnabled) {
+                if (prefs.isLoaded) {
+                    if (!hasEvaluatedColdStartLock) {
+                        hasEvaluatedColdStartLock = true
+                        if (prefs.biometricLockEnabled && !hasUnlockedThisSession) {
+                            isLocked = true
+                        }
+                    }
+                    if (!prefs.biometricLockEnabled) {
+                        isLocked = false
+                    }
+                }
+            }
+
+            val showLockOverlay = isLocked && (prefs.biometricLockEnabled || !prefs.isLoaded)
+
+            LaunchedEffect(prefs.biometricLockEnabled, showLockOverlay) {
+                if (prefs.biometricLockEnabled || showLockOverlay) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
             FrscanTheme(themeMode = prefs.themeMode) {
                 val bgColor = MaterialTheme.colorScheme.background
-                SideEffect {
+                LaunchedEffect(isDark, bgColor) {
                     window.decorView.setBackgroundColor(bgColor.toArgb())
                     enableEdgeToEdge(
                         statusBarStyle = if (isDark) {
@@ -114,50 +170,63 @@ class MainActivity : FragmentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = bgColor
                 ) {
-                    if (isLocked && prefs.biometricLockEnabled) {
-                        LaunchedEffect(Unit) {
-                            triggerUnlockPrompt()
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(bgColor)
-                                .padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(56.dp)
-                            )
-                            Spacer(Modifier.height(16.dp))
-                            Text(
-                                text = stringResource(R.string.biometric_prompt_title),
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(R.string.biometric_locked_subtitle),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(24.dp))
-                            Button(onClick = { triggerUnlockPrompt() }) {
-                                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.biometric_unlock_button))
-                            }
-                        }
-                    } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         FrscanNavHost(
                             container = container,
+                            isLocked = showLockOverlay,
                             pendingShortcutAction = shortcutAction,
                             onConsumeShortcut = { pendingShortcutAction.value = null },
                             pendingSharePayload = sharePayload,
                             onConsumeShare = { pendingSharePayload.value = null }
                         )
+
+                        if (showLockOverlay) {
+                            BackHandler(enabled = true) {
+                                // Consume back press while app is locked
+                            }
+                            LaunchedEffect(Unit) {
+                                triggerUnlockPrompt()
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(bgColor)
+                                    .pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                awaitPointerEvent().changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    }
+                                    .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(56.dp)
+                                )
+                                Spacer(Modifier.height(16.dp))
+                                Text(
+                                    text = stringResource(R.string.biometric_prompt_title),
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = stringResource(R.string.biometric_locked_subtitle),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(24.dp))
+                                Button(onClick = { triggerUnlockPrompt() }) {
+                                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.biometric_unlock_button))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -172,19 +241,27 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
-        backgroundedAtMs = System.currentTimeMillis()
+        if (!isChangingConfigurations) {
+            backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+        }
     }
 
     override fun onStart() {
         super.onStart()
         val container = (application as FrscanApp).container
-        if (container.prefsState.value.biometricLockEnabled &&
-            backgroundedAtMs > 0L &&
-            System.currentTimeMillis() - backgroundedAtMs > LOCK_TIMEOUT_MS
+        val lockEnabled = container.prefsState.value.biometricLockEnabled ||
+            UserPreferences.isBiometricLockEnabledSync(this)
+        if (lockEnabled &&
+            backgroundedAtElapsedMs > 0L &&
+            SystemClock.elapsedRealtime() - backgroundedAtElapsedMs > LOCK_TIMEOUT_MS
         ) {
             isLocked = true
         }
+        backgroundedAtElapsedMs = 0L
     }
+
+    private fun safeGetMimeType(uri: Uri): String? =
+        runCatching { contentResolver.getType(uri) }.getOrNull()
 
     private fun captureIncomingIntent(intent: Intent?) {
         if (intent == null) return
@@ -201,7 +278,7 @@ class MainActivity : FragmentActivity() {
                 if (streamUri != null) {
                     val mime = intent.type.orEmpty()
                     if (mime.equals("application/pdf", ignoreCase = true) ||
-                        contentResolver.getType(streamUri)?.equals("application/pdf", ignoreCase = true) == true
+                        safeGetMimeType(streamUri)?.equals("application/pdf", ignoreCase = true) == true
                     ) {
                         pendingSharePayload.value = IncomingSharePayload.Pdf(streamUri)
                     } else {
@@ -215,7 +292,7 @@ class MainActivity : FragmentActivity() {
                 if (uris.isNotEmpty()) {
                     val singlePdf = uris.size == 1 && (
                         intent.type.orEmpty().equals("application/pdf", ignoreCase = true) ||
-                            contentResolver.getType(uris.first())?.equals("application/pdf", ignoreCase = true) == true
+                            safeGetMimeType(uris.first())?.equals("application/pdf", ignoreCase = true) == true
                         )
                     pendingSharePayload.value = if (singlePdf) {
                         IncomingSharePayload.Pdf(uris.first())
@@ -228,7 +305,7 @@ class MainActivity : FragmentActivity() {
             Intent.ACTION_VIEW -> {
                 val dataUri = intent.data
                 if (dataUri != null) {
-                    val mime = intent.type ?: contentResolver.getType(dataUri).orEmpty()
+                    val mime = intent.type ?: safeGetMimeType(dataUri).orEmpty()
                     if (mime.equals("application/pdf", ignoreCase = true) ||
                         dataUri.toString().endsWith(".pdf", ignoreCase = true)
                     ) {
@@ -268,16 +345,28 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun triggerUnlockPrompt() {
-        if (!BiometricLockHelper.canAuthenticate(this)) {
-            isLocked = false
-            return
+        when (BiometricLockHelper.checkAvailability(this)) {
+            BiometricAvailability.NOT_ENROLLED_OR_UNSUPPORTED -> {
+                isLocked = false
+                hasUnlockedThisSession = true
+                return
+            }
+            BiometricAvailability.TRANSIENT_UNAVAILABLE -> {
+                // Keep lock screen visible; user can tap Unlock once sensor is ready
+                return
+            }
+            BiometricAvailability.READY -> {
+                BiometricLockHelper.authenticate(
+                    activity = this,
+                    title = getString(R.string.biometric_prompt_title),
+                    subtitle = getString(R.string.biometric_prompt_subtitle),
+                    onSuccess = {
+                        isLocked = false
+                        hasUnlockedThisSession = true
+                    },
+                    onError = { /* Keep lock screen visible */ }
+                )
+            }
         }
-        BiometricLockHelper.authenticate(
-            activity = this,
-            title = getString(R.string.biometric_prompt_title),
-            subtitle = getString(R.string.biometric_prompt_subtitle),
-            onSuccess = { isLocked = false },
-            onError = { /* Keep lock screen visible */ }
-        )
     }
 }

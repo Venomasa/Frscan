@@ -1,5 +1,6 @@
 package com.frscan.app.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -22,6 +24,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +32,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +56,71 @@ import androidx.compose.ui.window.DialogProperties
 import com.frscan.app.R
 import com.frscan.app.engine.ImageFilterEngine
 import com.frscan.app.engine.NormalizedQuad
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 import kotlin.math.min
+
+internal data class DecodedPreviewState(
+    val bitmap: Bitmap? = null,
+    val isLoading: Boolean = true
+)
+
+@Composable
+internal fun rememberDecodedPreviewBitmap(
+    imagePath: String,
+    rotationDegrees: Int,
+    maxDimension: Int = 1600
+): DecodedPreviewState {
+    var state by remember(imagePath, rotationDegrees) {
+        mutableStateOf(DecodedPreviewState(bitmap = null, isLoading = true))
+    }
+
+    LaunchedEffect(imagePath, rotationDegrees, maxDimension) {
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(imagePath, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+                var sample = 1
+                var w = bounds.outWidth
+                var h = bounds.outHeight
+                while (w / 2 >= maxDimension || h / 2 >= maxDimension) {
+                    sample *= 2
+                    w /= 2
+                    h /= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val raw = BitmapFactory.decodeFile(imagePath, opts) ?: return@runCatching null
+                if (rotationDegrees % 360 != 0) {
+                    try {
+                        ImageFilterEngine.rotateBitmap(raw, rotationDegrees)
+                    } finally {
+                        raw.recycle()
+                    }
+                } else {
+                    raw
+                }
+            }.getOrNull()
+        }
+        val previous = state.bitmap
+        state = DecodedPreviewState(bitmap = decoded, isLoading = false)
+        if (previous != null && previous !== decoded && !previous.isRecycled) {
+            previous.recycle()
+        }
+    }
+
+    DisposableEffect(imagePath, rotationDegrees) {
+        onDispose {
+            state.bitmap?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
+    }
+
+    return state
+}
 
 @Composable
 fun ManualCropDialog(
@@ -62,19 +130,8 @@ fun ManualCropDialog(
     onDismiss: () -> Unit,
     onApplyCrop: (NormalizedQuad) -> Unit
 ) {
-    val previewBitmap = remember(imagePath, rotationDegrees) {
-        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-        val raw = BitmapFactory.decodeFile(imagePath, opts)
-        if (raw != null && rotationDegrees % 360 != 0) {
-            try {
-                ImageFilterEngine.rotateBitmap(raw, rotationDegrees)
-            } finally {
-                raw.recycle()
-            }
-        } else {
-            raw
-        }
-    }
+    val previewState = rememberDecodedPreviewBitmap(imagePath, rotationDegrees)
+    val previewBitmap = previewState.bitmap
 
     var quad by remember(imagePath, initialQuad) { mutableStateOf(initialQuad) }
     var activeHandle by remember { mutableIntStateOf(-1) }
@@ -137,7 +194,9 @@ fun ManualCropDialog(
                         .padding(16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (previewBitmap != null) {
+                    if (previewState.isLoading) {
+                        CircularProgressIndicator(color = Color(0xFF60A5FA))
+                    } else if (previewBitmap != null && !previewBitmap.isRecycled) {
                         val density = LocalDensity.current
                         val boxW = with(density) { maxWidth.toPx() }
                         val boxH = with(density) { maxHeight.toPx() }
@@ -153,7 +212,7 @@ fun ManualCropDialog(
                         Box(
                             modifier = Modifier
                                 .background(Color.Black)
-                                .width(dispWdp)
+                                .size(dispWdp, dispHdp)
                                 .align(Alignment.Center)
                         ) {
                             Image(
@@ -161,7 +220,7 @@ fun ManualCropDialog(
                                 contentDescription = null,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .fillMaxSize()
                                     .align(Alignment.Center)
                             )
 
@@ -195,22 +254,31 @@ fun ManualCropDialog(
                                                 change.consume()
                                                 val dx = dragAmount.x / dispW
                                                 val dy = dragAmount.y / dispH
+                                                val minGap = 0.08f
                                                 quad = when (activeHandle) {
                                                     0 -> quad.copy(
-                                                        topLeftX = (quad.topLeftX + dx).coerceIn(0f, 0.9f),
-                                                        topLeftY = (quad.topLeftY + dy).coerceIn(0f, 0.9f)
+                                                        topLeftX = (quad.topLeftX + dx)
+                                                            .coerceIn(0f, (quad.topRightX - minGap).coerceAtLeast(0f)),
+                                                        topLeftY = (quad.topLeftY + dy)
+                                                            .coerceIn(0f, (quad.bottomLeftY - minGap).coerceAtLeast(0f))
                                                     )
                                                     1 -> quad.copy(
-                                                        topRightX = (quad.topRightX + dx).coerceIn(0.1f, 1f),
-                                                        topRightY = (quad.topRightY + dy).coerceIn(0f, 0.9f)
+                                                        topRightX = (quad.topRightX + dx)
+                                                            .coerceIn((quad.topLeftX + minGap).coerceAtMost(1f), 1f),
+                                                        topRightY = (quad.topRightY + dy)
+                                                            .coerceIn(0f, (quad.bottomRightY - minGap).coerceAtLeast(0f))
                                                     )
                                                     2 -> quad.copy(
-                                                        bottomRightX = (quad.bottomRightX + dx).coerceIn(0.1f, 1f),
-                                                        bottomRightY = (quad.bottomRightY + dy).coerceIn(0.1f, 1f)
+                                                        bottomRightX = (quad.bottomRightX + dx)
+                                                            .coerceIn((quad.bottomLeftX + minGap).coerceAtMost(1f), 1f),
+                                                        bottomRightY = (quad.bottomRightY + dy)
+                                                            .coerceIn((quad.topRightY + minGap).coerceAtMost(1f), 1f)
                                                     )
                                                     3 -> quad.copy(
-                                                        bottomLeftX = (quad.bottomLeftX + dx).coerceIn(0f, 0.9f),
-                                                        bottomLeftY = (quad.bottomLeftY + dy).coerceIn(0.1f, 1f)
+                                                        bottomLeftX = (quad.bottomLeftX + dx)
+                                                            .coerceIn(0f, (quad.bottomRightX - minGap).coerceAtLeast(0f)),
+                                                        bottomLeftY = (quad.bottomLeftY + dy)
+                                                            .coerceIn((quad.topLeftY + minGap).coerceAtMost(1f), 1f)
                                                     )
                                                     else -> quad
                                                 }
@@ -268,6 +336,7 @@ fun ManualCropDialog(
                         Text(stringResource(R.string.cancel), color = Color.White)
                     }
                     Button(
+                        enabled = previewBitmap != null && !previewBitmap.isRecycled,
                         onClick = { onApplyCrop(quad) },
                         modifier = Modifier.weight(1f)
                     ) {

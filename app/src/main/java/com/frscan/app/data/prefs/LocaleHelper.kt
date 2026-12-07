@@ -2,6 +2,7 @@ package com.frscan.app.data.prefs
 
 import android.content.Context
 import android.content.res.Configuration
+import android.content.res.Resources
 import java.util.Locale
 
 object LocaleHelper {
@@ -23,7 +24,13 @@ object LocaleHelper {
 
     fun wrapContext(base: Context): Context {
         val lang = getSavedLanguageSync(base)
-        if (lang == AppLanguage.SYSTEM) return base
+        if (lang == AppLanguage.SYSTEM) {
+            val systemLocale = Resources.getSystem().configuration.locales.let { list ->
+                if (!list.isEmpty) list[0] else Locale.getDefault()
+            }
+            Locale.setDefault(systemLocale)
+            return base
+        }
 
         val locale = when (lang) {
             AppLanguage.AR -> Locale("ar")

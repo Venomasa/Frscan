@@ -18,7 +18,7 @@
     <string name="folder_name">اسم المجلد</string>
     <string name="scan_document">مسح مستند</string>
     <string name="id_card_mode">بطاقة</string>
-    <string name="import_photos">المعرض</string>
+    <string name="import_photos">استيراد</string>
     <string name="empty_title">لا توجد مستندات بعد</string>
     <string name="empty_subtitle">صوّر أوراقك، فواتيرك، أو بطاقتك الشخصية. كل ملفاتك تبقى على جهازك بخصوصية تامة.</string>
     <string name="no_search_results">لا توجد مستندات مطابقة</string>
@@ -219,4 +219,5 @@
     <string name="extract_new_doc">فصل في مستند</string>
     <string name="extract_doc_title">اسم المستند الجديد</string>
     <string name="extracted_suffix">مقتطف</string>
+    <string name="storage_permission_denied">يجب منح صلاحية التخزين للحفظ في التنزيلات</string>
 </resources>

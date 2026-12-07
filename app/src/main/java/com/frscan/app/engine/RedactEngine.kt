@@ -22,16 +22,22 @@ data class NormalizedRect(
     val style: RedactStyle = RedactStyle.BLACKOUT
 ) {
     fun normalized(): NormalizedRect {
-        val l = min(left, right).coerceIn(0f, 1f)
-        val r = max(left, right).coerceIn(0f, 1f)
-        val t = min(top, bottom).coerceIn(0f, 1f)
-        val b = max(top, bottom).coerceIn(0f, 1f)
+        val safeL = if (left.isFinite()) left else 0f
+        val safeR = if (right.isFinite()) right else 0f
+        val safeT = if (top.isFinite()) top else 0f
+        val safeB = if (bottom.isFinite()) bottom else 0f
+        val l = min(safeL, safeR).coerceIn(0f, 1f)
+        val r = max(safeL, safeR).coerceIn(0f, 1f)
+        val t = min(safeT, safeB).coerceIn(0f, 1f)
+        val b = max(safeT, safeB).coerceIn(0f, 1f)
         return copy(left = l, top = t, right = r, bottom = b)
     }
 
     fun isUsable(): Boolean {
         val n = normalized()
-        return (n.right - n.left) >= 0.015f && (n.bottom - n.top) >= 0.015f
+        val w = n.right - n.left
+        val h = n.bottom - n.top
+        return w >= 0.006f && h >= 0.006f && max(w, h) >= 0.012f
     }
 }
 
@@ -44,53 +50,65 @@ object RedactEngine {
     fun applyRedactions(source: Bitmap, regions: List<NormalizedRect>): Bitmap {
         val usable = regions.map { it.normalized() }.filter { it.isUsable() }
         val out = source.copy(Bitmap.Config.ARGB_8888, true)
-        if (usable.isEmpty()) return out
+            ?: throw IllegalStateException("Failed to allocate mutable bitmap for redaction")
+        if (usable.isEmpty() || out.width <= 0 || out.height <= 0) return out
 
-        val canvas = Canvas(out)
-        val w = out.width
-        val h = out.height
+        try {
+            val canvas = Canvas(out)
+            val w = out.width
+            val h = out.height
 
-        val blackoutPaint = Paint().apply {
-            color = Color.BLACK
-            style = Paint.Style.FILL
-        }
-        val mosaicPaint = Paint().apply {
-            isFilterBitmap = false // Nearest-neighbor upscaling for crisp mosaic blocks
-            isAntiAlias = false
-        }
+            val blackoutPaint = Paint().apply {
+                color = Color.BLACK
+                style = Paint.Style.FILL
+            }
+            val mosaicPaint = Paint().apply {
+                isFilterBitmap = false // Nearest-neighbor upscaling for crisp mosaic blocks
+                isAntiAlias = false
+            }
 
-        for (region in usable) {
-            val l = (region.left * w).roundToInt().coerceIn(0, w - 1)
-            val t = (region.top * h).roundToInt().coerceIn(0, h - 1)
-            val r = (region.right * w).roundToInt().coerceIn(l + 1, w)
-            val b = (region.bottom * h).roundToInt().coerceIn(t + 1, h)
-            val rw = r - l
-            val rh = b - t
-            if (rw <= 0 || rh <= 0) continue
+            for (region in usable) {
+                val l = (region.left * w).roundToInt().coerceIn(0, w - 1)
+                val t = (region.top * h).roundToInt().coerceIn(0, h - 1)
+                val r = (region.right * w).roundToInt().coerceIn(l + 1, w)
+                val b = (region.bottom * h).roundToInt().coerceIn(t + 1, h)
+                val rw = r - l
+                val rh = b - t
+                if (rw <= 0 || rh <= 0) continue
 
-            when (region.style) {
-                RedactStyle.BLACKOUT -> {
-                    canvas.drawRect(l.toFloat(), t.toFloat(), r.toFloat(), b.toFloat(), blackoutPaint)
-                }
-                RedactStyle.PIXELATE -> {
-                    val crop = Bitmap.createBitmap(out, l, t, rw, rh)
-                    try {
-                        val blockW = max(3, (rw / 18f).roundToInt()).coerceAtMost(24)
-                        val blockH = max(3, (rh / 18f).roundToInt()).coerceAtMost(24)
-                        val tiny = Bitmap.createScaledBitmap(crop, blockW, blockH, true)
-                        try {
-                            val srcRect = Rect(0, 0, tiny.width, tiny.height)
-                            val dstRect = Rect(l, t, r, b)
-                            canvas.drawBitmap(tiny, srcRect, dstRect, mosaicPaint)
-                        } finally {
-                            if (tiny !== crop) tiny.recycle()
+                when (region.style) {
+                    RedactStyle.BLACKOUT -> {
+                        canvas.drawRect(l.toFloat(), t.toFloat(), r.toFloat(), b.toFloat(), blackoutPaint)
+                    }
+                    RedactStyle.PIXELATE -> {
+                        if (rw < 8 || rh < 8) {
+                            canvas.drawRect(l.toFloat(), t.toFloat(), r.toFloat(), b.toFloat(), blackoutPaint)
+                        } else {
+                            val crop = Bitmap.createBitmap(out, l, t, rw, rh)
+                            try {
+                                val maxBlocksW = max(2, min(12, rw / 4))
+                                val maxBlocksH = max(2, min(12, rh / 4))
+                                val blockW = (rw / 24f).roundToInt().coerceIn(2, maxBlocksW)
+                                val blockH = (rh / 24f).roundToInt().coerceIn(2, maxBlocksH)
+                                val tiny = Bitmap.createScaledBitmap(crop, blockW, blockH, true)
+                                try {
+                                    val srcRect = Rect(0, 0, tiny.width, tiny.height)
+                                    val dstRect = Rect(l, t, r, b)
+                                    canvas.drawBitmap(tiny, srcRect, dstRect, mosaicPaint)
+                                } finally {
+                                    if (tiny !== crop) tiny.recycle()
+                                }
+                            } finally {
+                                crop.recycle()
+                            }
                         }
-                    } finally {
-                        crop.recycle()
                     }
                 }
             }
+            return out
+        } catch (t: Throwable) {
+            out.recycle()
+            throw t
         }
-        return out
     }
 }

@@ -87,6 +87,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,10 +97,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
@@ -159,10 +163,22 @@ fun DocumentScreen(
     var redactPageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var splitPageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var showFallbackDialog by remember { mutableStateOf(false) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
+    var pendingScrollToEnd by remember { mutableStateOf(false) }
 
     val currentPage: PageEntity? = pages.getOrNull(pagerState.currentPage)
+
+    LaunchedEffect(pagerState.currentPage, showOverviewGrid) {
+        isCurrentPageZoomed = false
+    }
+
+    LaunchedEffect(pages.size, pendingScrollToEnd) {
+        if (pendingScrollToEnd && pages.isNotEmpty()) {
+            pendingScrollToEnd = false
+            pagerState.scrollToPage(pages.lastIndex)
+        }
+    }
 
     LaunchedEffect(pagerState.currentPage, pages.size) {
         if (pages.size > 1 && pagerState.currentPage in pages.indices) {
@@ -187,10 +203,7 @@ fun DocumentScreen(
             val uris = scanResult?.pages?.map { it.imageUri }.orEmpty()
             if (uris.isNotEmpty()) {
                 viewModel.appendPages(uris, autoEnhance = false, applyExif = false) { added ->
-                    scope.launch {
-                        val last = (pages.size + added - 1).coerceAtLeast(0)
-                        pagerState.scrollToPage(last)
-                    }
+                    if (added > 0) pendingScrollToEnd = true
                 }
             }
         }
@@ -200,29 +213,34 @@ fun DocumentScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(20)
     ) { uris ->
         if (uris.isNotEmpty()) {
-            viewModel.appendPages(uris, autoEnhance = true, applyExif = true) { }
+            viewModel.appendPages(uris, autoEnhance = true, applyExif = true) { added ->
+                if (added > 0) pendingScrollToEnd = true
+            }
         }
     }
 
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val uri = pendingCameraUri
-        pendingCameraUri = null
+        val uriStr = pendingCameraUriStr
+        pendingCameraUriStr = null
+        val uri = uriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
         if (success && uri != null) {
             viewModel.appendPages(
                 uris = listOf(uri),
                 autoEnhance = true,
                 applyExif = true,
                 lockPortrait = true
-            ) { }
+            ) { added ->
+                if (added > 0) pendingScrollToEnd = true
+            }
         }
     }
 
     fun launchSystemCamera() {
         val tempFile = storage.createCameraTempFile()
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
-        pendingCameraUri = uri
+        pendingCameraUriStr = uri.toString()
         cameraLauncher.launch(uri)
     }
 
@@ -741,12 +759,14 @@ fun DocumentScreen(
                 } else {
                     HorizontalPager(
                         state = pagerState,
+                        key = { idx -> pages.getOrNull(idx)?.id ?: -(idx.toLong() + 1L) },
                         userScrollEnabled = !isCurrentPageZoomed,
                         modifier = Modifier.fillMaxSize()
                     ) { pageIndex ->
-                        val page = pages[pageIndex]
+                        val page = pages.getOrNull(pageIndex) ?: return@HorizontalPager
                         ZoomablePageImage(
                             page = page,
+                            isCurrentPage = pageIndex == pagerState.currentPage,
                             onZoomChanged = { zoomed ->
                                 if (pageIndex == pagerState.currentPage) {
                                     isCurrentPageZoomed = zoomed
@@ -915,20 +935,30 @@ fun DocumentScreen(
 @Composable
 private fun ZoomablePageImage(
     page: PageEntity,
+    isCurrentPage: Boolean,
     onZoomChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     var scale by remember(page.id) { mutableFloatStateOf(1f) }
     var offset by remember(page.id) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
 
     LaunchedEffect(scale) {
         onZoomChanged(scale > 1.02f)
+    }
+
+    LaunchedEffect(isCurrentPage) {
+        if (!isCurrentPage && scale > 1f) {
+            scale = 1f
+            offset = Offset.Zero
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(12.dp)
+            .onSizeChanged { containerSize = it }
             .pointerInput(page.id) {
                 detectTapGestures(
                     onDoubleTap = {
@@ -937,6 +967,7 @@ private fun ZoomablePageImage(
                             offset = Offset.Zero
                         } else {
                             scale = 2.4f
+                            offset = Offset.Zero
                         }
                     }
                 )
@@ -944,6 +975,11 @@ private fun ZoomablePageImage(
             .pointerInput(page.id) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    val touchSlop = viewConfiguration.touchSlop
+                    var pastTouchSlop = false
+                    var cumulativePan = Offset.Zero
+                    var cumulativeZoom = 1f
+
                     do {
                         val event = awaitPointerEvent()
                         val pressedCount = event.changes.count { it.pressed }
@@ -951,15 +987,33 @@ private fun ZoomablePageImage(
                         val panChange = event.calculatePan()
 
                         if (pressedCount >= 2 || scale > 1.02f) {
-                            val newScale = (scale * zoomChange).coerceIn(1f, 4f)
-                            if (newScale > 1.02f) {
-                                scale = newScale
-                                offset += panChange
-                            } else {
-                                scale = 1f
-                                offset = Offset.Zero
+                            cumulativePan += panChange
+                            cumulativeZoom *= zoomChange
+                            if (!pastTouchSlop && (
+                                pressedCount >= 2 ||
+                                    cumulativePan.getDistance() > touchSlop ||
+                                    abs(cumulativeZoom - 1f) > 0.03f
+                                )
+                            ) {
+                                pastTouchSlop = true
                             }
-                            event.changes.forEach { it.consume() }
+
+                            if (pastTouchSlop) {
+                                val newScale = (scale * zoomChange).coerceIn(1f, 4f)
+                                if (newScale > 1.02f) {
+                                    scale = newScale
+                                    val maxX = (containerSize.width * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                                    val maxY = (containerSize.height * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                                    offset = Offset(
+                                        x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                        y = (offset.y + panChange.y).coerceIn(-maxY, maxY)
+                                    )
+                                } else {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                }
+                                event.changes.forEach { it.consume() }
+                            }
                         }
                     } while (event.changes.any { it.pressed })
                 }

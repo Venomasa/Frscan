@@ -1,6 +1,5 @@
 package com.frscan.app.ui.components
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -52,7 +53,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.frscan.app.R
-import com.frscan.app.engine.ImageFilterEngine
 import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.RedactStyle
 import kotlin.math.min
@@ -64,19 +64,8 @@ fun RedactDialog(
     onDismiss: () -> Unit,
     onApplyRedactions: (List<NormalizedRect>) -> Unit
 ) {
-    val previewBitmap = remember(imagePath, rotationDegrees) {
-        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-        val raw = BitmapFactory.decodeFile(imagePath, opts)
-        if (raw != null && rotationDegrees % 360 != 0) {
-            try {
-                ImageFilterEngine.rotateBitmap(raw, rotationDegrees)
-            } finally {
-                raw.recycle()
-            }
-        } else {
-            raw
-        }
-    }
+    val previewState = rememberDecodedPreviewBitmap(imagePath, rotationDegrees)
+    val previewBitmap = previewState.bitmap
 
     var currentStyle by remember { mutableStateOf(RedactStyle.BLACKOUT) }
     val committedRegions = remember { mutableStateListOf<NormalizedRect>() }
@@ -180,7 +169,9 @@ fun RedactDialog(
                         .padding(16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (previewBitmap != null) {
+                    if (previewState.isLoading) {
+                        CircularProgressIndicator(color = Color(0xFF60A5FA))
+                    } else if (previewBitmap != null && !previewBitmap.isRecycled) {
                         val density = LocalDensity.current
                         val boxW = with(density) { maxWidth.toPx() }
                         val boxH = with(density) { maxHeight.toPx() }
@@ -190,11 +181,12 @@ fun RedactDialog(
                         val dispW = bmpW * scale
                         val dispH = bmpH * scale
                         val dispWdp = with(density) { dispW.toDp() }
+                        val dispHdp = with(density) { dispH.toDp() }
 
                         Box(
                             modifier = Modifier
                                 .background(Color.Black)
-                                .width(dispWdp)
+                                .size(dispWdp, dispHdp)
                                 .align(Alignment.Center)
                         ) {
                             Image(
@@ -202,7 +194,7 @@ fun RedactDialog(
                                 contentDescription = null,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .fillMaxSize()
                                     .align(Alignment.Center)
                             )
 
@@ -279,7 +271,7 @@ fun RedactDialog(
                         Text(stringResource(R.string.cancel), color = Color.White)
                     }
                     Button(
-                        enabled = committedRegions.isNotEmpty(),
+                        enabled = committedRegions.isNotEmpty() && previewBitmap != null && !previewBitmap.isRecycled,
                         onClick = { onApplyRedactions(committedRegions.toList()) },
                         modifier = Modifier.weight(1f)
                     ) {

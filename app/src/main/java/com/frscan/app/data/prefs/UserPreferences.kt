@@ -2,16 +2,23 @@ package com.frscan.app.data.prefs
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "frscan_prefs")
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "frscan_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 enum class AppLanguage { SYSTEM, AR, EN }
@@ -29,10 +36,28 @@ data class UserPrefsState(
     val autoCheckUpdates: Boolean = true,
     val lastUpdateCheckMs: Long = 0L,
     val snoozedUpdateTag: String = "",
-    val snoozedAtMs: Long = 0L
+    val snoozedAtMs: Long = 0L,
+    val isLoaded: Boolean = false
 )
 
 class UserPreferences(private val context: Context) {
+
+    companion object {
+        private const val SECURITY_SYNC_PREFS = "frscan_security_sync"
+        private const val KEY_BIOMETRIC_SYNC = "biometric_lock"
+
+        fun isBiometricLockEnabledSync(context: Context): Boolean {
+            return context.getSharedPreferences(SECURITY_SYNC_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_BIOMETRIC_SYNC, false)
+        }
+
+        fun saveBiometricLockSync(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(SECURITY_SYNC_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_BIOMETRIC_SYNC, enabled)
+                .apply()
+        }
+    }
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -48,25 +73,34 @@ class UserPreferences(private val context: Context) {
         val SNOOZED_AT_MS = longPreferencesKey("snoozed_at_ms")
     }
 
-    val prefsFlow: Flow<UserPrefsState> = context.dataStore.data.map { prefs ->
-        UserPrefsState(
-            themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
-                ?: ThemeMode.SYSTEM,
-            language = prefs[Keys.LANGUAGE]?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
-                ?: AppLanguage.SYSTEM,
-            autoLaunchScanner = prefs[Keys.AUTO_LAUNCH_SCANNER] ?: false,
-            defaultPageSize = prefs[Keys.DEFAULT_PAGE_SIZE]?.let { runCatching { PdfPageSize.valueOf(it) }.getOrNull() }
-                ?: PdfPageSize.A4,
-            viewAsGrid = prefs[Keys.VIEW_AS_GRID] ?: false,
-            scannerMode = prefs[Keys.SCANNER_MODE]?.let { runCatching { ScannerMode.valueOf(it) }.getOrNull() }
-                ?: ScannerMode.SMART_MLKIT,
-            biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
-            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
-            lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
-            snoozedUpdateTag = prefs[Keys.SNOOZED_UPDATE_TAG] ?: "",
-            snoozedAtMs = prefs[Keys.SNOOZED_AT_MS] ?: 0L
-        )
-    }
+    val prefsFlow: Flow<UserPrefsState> = context.dataStore.data
+        .catch { err ->
+            if (err is IOException) emit(emptyPreferences()) else throw err
+        }
+        .map { prefs ->
+            val bioEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false
+            if (bioEnabled != isBiometricLockEnabledSync(context)) {
+                saveBiometricLockSync(context, bioEnabled)
+            }
+            UserPrefsState(
+                themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
+                    ?: ThemeMode.SYSTEM,
+                language = prefs[Keys.LANGUAGE]?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
+                    ?: AppLanguage.SYSTEM,
+                autoLaunchScanner = prefs[Keys.AUTO_LAUNCH_SCANNER] ?: false,
+                defaultPageSize = prefs[Keys.DEFAULT_PAGE_SIZE]?.let { runCatching { PdfPageSize.valueOf(it) }.getOrNull() }
+                    ?: PdfPageSize.A4,
+                viewAsGrid = prefs[Keys.VIEW_AS_GRID] ?: false,
+                scannerMode = prefs[Keys.SCANNER_MODE]?.let { runCatching { ScannerMode.valueOf(it) }.getOrNull() }
+                    ?: ScannerMode.SMART_MLKIT,
+                biometricLockEnabled = bioEnabled,
+                autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+                lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
+                snoozedUpdateTag = prefs[Keys.SNOOZED_UPDATE_TAG] ?: "",
+                snoozedAtMs = prefs[Keys.SNOOZED_AT_MS] ?: 0L,
+                isLoaded = true
+            )
+        }
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
@@ -93,6 +127,7 @@ class UserPreferences(private val context: Context) {
     }
 
     suspend fun setBiometricLockEnabled(enabled: Boolean) {
+        saveBiometricLockSync(context, enabled)
         context.dataStore.edit { it[Keys.BIOMETRIC_LOCK] = enabled }
     }
 

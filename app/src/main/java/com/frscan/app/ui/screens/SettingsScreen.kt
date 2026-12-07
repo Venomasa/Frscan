@@ -351,7 +351,9 @@ fun SettingsScreen(
                         scope.launch {
                             checkingUpdate = true
                             val outcome = UpdateChecker.checkForUpdateDetailed(BuildConfig.VERSION_NAME)
-                            viewModel.recordUpdateCheck(System.currentTimeMillis())
+                            if (outcome !is UpdateCheckOutcome.Failed) {
+                                viewModel.recordUpdateCheck(System.currentTimeMillis())
+                            }
                             checkingUpdate = false
                             when (outcome) {
                                 is UpdateCheckOutcome.Available -> onUpdateAvailable(outcome.info)

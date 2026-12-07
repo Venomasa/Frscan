@@ -25,6 +25,7 @@ import androidx.navigation.navArgument
 import com.frscan.app.AppContainer
 import com.frscan.app.BuildConfig
 import com.frscan.app.IncomingSharePayload
+import com.frscan.app.engine.UpdateCheckOutcome
 import com.frscan.app.engine.UpdateChecker
 import com.frscan.app.ui.screens.DocumentScreen
 import com.frscan.app.ui.screens.HomeScreen
@@ -50,6 +51,7 @@ private const val UPDATE_SNOOZE_INTERVAL_MS = 24L * 60L * 60L * 1000L
 @Composable
 fun FrscanNavHost(
     container: AppContainer,
+    isLocked: Boolean,
     pendingShortcutAction: String?,
     onConsumeShortcut: () -> Unit,
     pendingSharePayload: IncomingSharePayload?,
@@ -64,16 +66,16 @@ fun FrscanNavHost(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val dir = if (isRtl) -1 else 1
 
-    // Ensure incoming share lands on HomeScreen to process cleanly
-    LaunchedEffect(pendingSharePayload) {
-        if (pendingSharePayload != null) {
+    // Ensure incoming share or shortcut lands on HomeScreen once unlocked
+    LaunchedEffect(isLocked, pendingSharePayload, pendingShortcutAction) {
+        if (!isLocked && (pendingSharePayload != null || pendingShortcutAction != null)) {
             navController.popBackStack(Routes.HOME, inclusive = false)
         }
     }
 
-    // Silent background check for GitHub Release updates on launch (skipped if launched via Share)
-    LaunchedEffect(prefs.autoCheckUpdates) {
-        if (checkedLaunchOnce || !prefs.autoCheckUpdates || pendingSharePayload != null) {
+    // Silent background check for GitHub Release updates after DataStore loads (skipped if locked or Share)
+    LaunchedEffect(prefs.isLoaded, isLocked) {
+        if (!prefs.isLoaded || isLocked || checkedLaunchOnce || !prefs.autoCheckUpdates || pendingSharePayload != null) {
             return@LaunchedEffect
         }
         checkedLaunchOnce = true
@@ -83,10 +85,13 @@ fun FrscanNavHost(
             return@LaunchedEffect
         }
 
-        val update = UpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
-        container.preferences.recordUpdateCheck(System.currentTimeMillis())
+        val outcome = UpdateChecker.checkForUpdateDetailed(BuildConfig.VERSION_NAME)
+        if (outcome !is UpdateCheckOutcome.Failed) {
+            container.preferences.recordUpdateCheck(System.currentTimeMillis())
+        }
 
-        if (update != null) {
+        if (outcome is UpdateCheckOutcome.Available) {
+            val update = outcome.info
             val isSnoozed = update.versionTag == prefs.snoozedUpdateTag &&
                 (System.currentTimeMillis() - prefs.snoozedAtMs) < UPDATE_SNOOZE_INTERVAL_MS
             if (!isSnoozed) {
@@ -131,12 +136,21 @@ fun FrscanNavHost(
             HomeScreen(
                 viewModel = vm,
                 storage = container.storage,
+                isLocked = isLocked,
                 pendingShortcutAction = pendingShortcutAction,
                 onConsumeShortcut = onConsumeShortcut,
                 pendingSharePayload = pendingSharePayload,
                 onConsumeShare = onConsumeShare,
-                onOpenDocument = { docId -> navController.navigate(Routes.document(docId)) },
-                onOpenSettings = { navController.navigate(Routes.SETTINGS) }
+                onOpenDocument = { docId ->
+                    navController.navigate(Routes.document(docId)) {
+                        launchSingleTop = true
+                    }
+                },
+                onOpenSettings = {
+                    navController.navigate(Routes.SETTINGS) {
+                        launchSingleTop = true
+                    }
+                }
             )
         }
 
@@ -157,9 +171,15 @@ fun FrscanNavHost(
                 storage = container.storage,
                 prefs = prefs,
                 onOpenDocument = { newDocId ->
-                    navController.navigate(Routes.document(newDocId))
+                    navController.navigate(Routes.document(newDocId)) {
+                        launchSingleTop = true
+                    }
                 },
-                onBack = { navController.popBackStack() }
+                onBack = {
+                    if (navController.previousBackStackEntry != null) {
+                        navController.popBackStack()
+                    }
+                }
             )
         }
 
@@ -179,7 +199,11 @@ fun FrscanNavHost(
                         launchSingleTop = true
                     }
                 },
-                onBack = { navController.popBackStack() }
+                onBack = {
+                    if (navController.previousBackStackEntry != null) {
+                        navController.popBackStack()
+                    }
+                }
             )
         }
 
@@ -197,9 +221,17 @@ fun FrscanNavHost(
                             )
                         }
                         container.availableUpdate.value = null
-                        navController.popBackStack()
+                        if (navController.previousBackStackEntry != null) {
+                            navController.popBackStack()
+                        }
                     }
                 )
+            } else {
+                LaunchedEffect(Unit) {
+                    if (navController.previousBackStackEntry != null) {
+                        navController.popBackStack()
+                    }
+                }
             }
         }
     }

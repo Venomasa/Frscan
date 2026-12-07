@@ -1,6 +1,5 @@
 package com.frscan.app.ui.components
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -32,6 +33,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,7 +56,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.frscan.app.R
-import com.frscan.app.engine.ImageFilterEngine
 import kotlin.math.min
 
 @Composable
@@ -64,19 +65,8 @@ fun BookSplitDialog(
     onDismiss: () -> Unit,
     onApplySplit: (splitRatio: Float, rtlOrder: Boolean) -> Unit
 ) {
-    val previewBitmap = remember(imagePath, rotationDegrees) {
-        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-        val raw = BitmapFactory.decodeFile(imagePath, opts)
-        if (raw != null && rotationDegrees % 360 != 0) {
-            try {
-                ImageFilterEngine.rotateBitmap(raw, rotationDegrees)
-            } finally {
-                raw.recycle()
-            }
-        } else {
-            raw
-        }
-    }
+    val previewState = rememberDecodedPreviewBitmap(imagePath, rotationDegrees)
+    val previewBitmap = previewState.bitmap
 
     val defaultRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var rtlOrder by remember { mutableStateOf(defaultRtl) }
@@ -161,7 +151,9 @@ fun BookSplitDialog(
                         .padding(16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (previewBitmap != null) {
+                    if (previewState.isLoading) {
+                        CircularProgressIndicator(color = Color(0xFF60A5FA))
+                    } else if (previewBitmap != null && !previewBitmap.isRecycled) {
                         val density = LocalDensity.current
                         val boxW = with(density) { maxWidth.toPx() }
                         val boxH = with(density) { maxHeight.toPx() }
@@ -169,12 +161,14 @@ fun BookSplitDialog(
                         val bmpH = previewBitmap.height.toFloat()
                         val scale = min(boxW / bmpW, boxH / bmpH)
                         val dispW = bmpW * scale
+                        val dispH = bmpH * scale
                         val dispWdp = with(density) { dispW.toDp() }
+                        val dispHdp = with(density) { dispH.toDp() }
 
                         Box(
                             modifier = Modifier
                                 .background(Color.Black)
-                                .width(dispWdp)
+                                .size(dispWdp, dispHdp)
                                 .align(Alignment.Center)
                         ) {
                             Image(
@@ -182,22 +176,24 @@ fun BookSplitDialog(
                                 contentDescription = null,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .fillMaxSize()
                                     .align(Alignment.Center)
                             )
 
-                            // Visual 1 / 2 badges on the two halves
-                            Row(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                val leftLabel = if (rtlOrder) "2" else "1"
-                                val rightLabel = if (rtlOrder) "1" else "2"
-                                HalfOrderBadge(leftLabel)
-                                HalfOrderBadge(rightLabel)
+                            // Visual 1 / 2 badges pinned to physical left/right halves regardless of UI RTL
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Row(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    val leftLabel = if (rtlOrder) "2" else "1"
+                                    val rightLabel = if (rtlOrder) "1" else "2"
+                                    HalfOrderBadge(leftLabel)
+                                    HalfOrderBadge(rightLabel)
+                                }
                             }
 
                             Canvas(
@@ -247,6 +243,7 @@ fun BookSplitDialog(
                         Text(stringResource(R.string.cancel), color = Color.White)
                     }
                     Button(
+                        enabled = previewBitmap != null && !previewBitmap.isRecycled,
                         onClick = { onApplySplit(splitRatio, rtlOrder) },
                         modifier = Modifier.weight(1f)
                     ) {

@@ -105,4 +105,44 @@ class UpdateEngineTest {
         val preJson = validJson.replace("\"prerelease\": false", "\"prerelease\": true")
         assertNull(UpdateChecker.parseReleaseJson(preJson, currentVersion = "1.0.0"))
     }
+
+    @Test
+    fun updateChecker_handlesNullJsonFieldsExtractsSha256AndEnforcesHttps() {
+        val sampleHash = "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0"
+        val jsonWithNulls = """
+            {
+              "tag_name": "v1.2.2",
+              "name": null,
+              "draft": false,
+              "prerelease": false,
+              "published_at": null,
+              "html_url": null,
+              "body": null,
+              "assets": [
+                {
+                  "name": "Frscan-v1.2.2.apk",
+                  "size": 3012345,
+                  "browser_download_url": "http://insecure.example.com/Frscan-v1.2.2.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsedNulls = UpdateChecker.parseReleaseJson(jsonWithNulls, currentVersion = "1.2.1")
+        assertNotNull(parsedNulls)
+        assertEquals("v1.2.2", parsedNulls!!.releaseName)
+        assertEquals("", parsedNulls.publishedAt)
+        assertEquals(UpdateChecker.REPO_RELEASES_WEB_URL, parsedNulls.htmlUrl)
+        assertNull(parsedNulls.notes.summary)
+        assertNull(parsedNulls.apkDownloadUrl) // HTTP APK URL rejected
+
+        val bodyWithHash = "Summary: Security update.\n\n### Installation & Integrity\n2. SHA-256: `${sampleHash.uppercase()}`"
+        assertEquals(sampleHash, UpdateChecker.extractSha256(bodyWithHash))
+        assertNull(UpdateChecker.extractSha256("No checksum here"))
+
+        assertTrue(UpdateChecker.isAllowedHttpsUrl("https://github.com/Venomasa/Frscan/releases"))
+        assertFalse(UpdateChecker.isAllowedHttpsUrl("http://github.com/Venomasa/Frscan/releases"))
+        assertFalse(UpdateChecker.isAllowedHttpsUrl("file:///etc/passwd"))
+        assertFalse(UpdateChecker.isAllowedHttpsUrl("not a url"))
+    }
 }

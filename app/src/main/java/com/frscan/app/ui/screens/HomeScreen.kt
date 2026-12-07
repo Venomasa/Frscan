@@ -131,6 +131,7 @@ private enum class ScanTarget {
 fun HomeScreen(
     viewModel: HomeViewModel,
     storage: ScanFileStorage,
+    isLocked: Boolean,
     pendingShortcutAction: String?,
     onConsumeShortcut: () -> Unit,
     pendingSharePayload: IncomingSharePayload?,
@@ -157,17 +158,54 @@ fun HomeScreen(
     var mergeTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
     var deleteTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
     var exportDoc by remember { mutableStateOf<Pair<DocumentWithMeta, List<PageEntity>>?>(null) }
-    var pendingCropSource by remember { mutableStateOf<PreparedCropSource?>(null) }
+    var pendingCropPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCropQuadValues by rememberSaveable { mutableStateOf<FloatArray?>(null) }
+    val pendingCropSource: PreparedCropSource? = remember(pendingCropPath, pendingCropQuadValues) {
+        val path = pendingCropPath ?: return@remember null
+        val file = File(path)
+        if (!file.exists()) return@remember null
+        val q = pendingCropQuadValues
+        val quad = if (q != null && q.size == 8) {
+            com.frscan.app.engine.NormalizedQuad(
+                topLeftX = q[0], topLeftY = q[1],
+                topRightX = q[2], topRightY = q[3],
+                bottomRightX = q[4], bottomRightY = q[5],
+                bottomLeftX = q[6], bottomLeftY = q[7]
+            )
+        } else {
+            com.frscan.app.engine.NormalizedQuad()
+        }
+        PreparedCropSource(file, quad)
+    }
     var importMenuExpanded by remember { mutableStateOf(false) }
 
-    var showIdCardSheet by remember { mutableStateOf(false) }
-    var idFrontUri by remember { mutableStateOf<Uri?>(null) }
-    var idBackUri by remember { mutableStateOf<Uri?>(null) }
+    var showIdCardSheet by rememberSaveable { mutableStateOf(false) }
+    var idFrontUriStr by rememberSaveable { mutableStateOf<String?>(null) }
+    var idBackUriStr by rememberSaveable { mutableStateOf<String?>(null) }
+    val idFrontUri: Uri? = remember(idFrontUriStr) { idFrontUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() } }
+    val idBackUri: Uri? = remember(idBackUriStr) { idBackUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() } }
 
     var showFallbackDialog by remember { mutableStateOf(false) }
-    var activeScanTarget by remember { mutableStateOf(ScanTarget.DOCUMENT) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var activeScanTargetName by rememberSaveable { mutableStateOf(ScanTarget.DOCUMENT.name) }
+    val activeScanTarget = runCatching { ScanTarget.valueOf(activeScanTargetName) }.getOrDefault(ScanTarget.DOCUMENT)
+    var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var autoLaunchedOnce by rememberSaveable { mutableStateOf(false) }
+
+    fun setPendingCrop(prepared: PreparedCropSource?) {
+        if (prepared == null) {
+            pendingCropPath = null
+            pendingCropQuadValues = null
+        } else {
+            pendingCropPath = prepared.tempFile.absolutePath
+            val q = prepared.detectedQuad
+            pendingCropQuadValues = floatArrayOf(
+                q.topLeftX, q.topLeftY,
+                q.topRightX, q.topRightY,
+                q.bottomRightX, q.bottomRightY,
+                q.bottomLeftX, q.bottomLeftY
+            )
+        }
+    }
 
     fun timestampLabel(): String = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
 
@@ -185,7 +223,7 @@ fun HomeScreen(
                 if (autoEnhance && uris.size == 1) {
                     viewModel.prepareTempCrop(uris.first(), lockPortrait = lockPortrait) { prepared ->
                         if (prepared != null) {
-                            pendingCropSource = prepared
+                            setPendingCrop(prepared)
                         } else {
                             scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.scan_failed)) }
                         }
@@ -204,11 +242,11 @@ fun HomeScreen(
                 }
             }
             ScanTarget.ID_FRONT -> {
-                idFrontUri = uris.first()
+                idFrontUriStr = uris.first().toString()
                 showIdCardSheet = true
             }
             ScanTarget.ID_BACK -> {
-                idBackUri = uris.first()
+                idBackUriStr = uris.first().toString()
                 showIdCardSheet = true
             }
         }
@@ -255,8 +293,9 @@ fun HomeScreen(
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val uri = pendingCameraUri
-        pendingCameraUri = null
+        val uriStr = pendingCameraUriStr
+        pendingCameraUriStr = null
+        val uri = uriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
         if (success && uri != null) {
             handleIncomingUris(
                 uris = listOf(uri),
@@ -271,7 +310,7 @@ fun HomeScreen(
     fun launchSystemCamera() {
         val tempFile = storage.createCameraTempFile()
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
-        pendingCameraUri = uri
+        pendingCameraUriStr = uri.toString()
         cameraLauncher.launch(uri)
     }
 
@@ -298,7 +337,7 @@ fun HomeScreen(
     }
 
     fun startGalleryPicker(target: ScanTarget) {
-        activeScanTarget = target
+        activeScanTargetName = target.name
         val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
         if (target == ScanTarget.DOCUMENT) {
             galleryMultiLauncher.launch(req)
@@ -308,7 +347,7 @@ fun HomeScreen(
     }
 
     fun startScanner(target: ScanTarget) {
-        activeScanTarget = target
+        activeScanTargetName = target.name
         if (prefs.scannerMode == ScannerMode.DIRECT_CAMERA) {
             startCameraWithPermission()
             return
@@ -331,7 +370,8 @@ fun HomeScreen(
         )
     }
 
-    LaunchedEffect(pendingSharePayload) {
+    LaunchedEffect(pendingSharePayload, isLocked) {
+        if (isLocked) return@LaunchedEffect
         val payload = pendingSharePayload ?: return@LaunchedEffect
         onConsumeShare()
         when (payload) {
@@ -356,7 +396,8 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(pendingShortcutAction) {
+    LaunchedEffect(pendingShortcutAction, isLocked) {
+        if (isLocked) return@LaunchedEffect
         when (pendingShortcutAction) {
             MainActivity.ACTION_QUICK_SCAN -> {
                 onConsumeShortcut()
@@ -369,8 +410,8 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(prefs.autoLaunchScanner) {
-        if (prefs.autoLaunchScanner && !autoLaunchedOnce &&
+    LaunchedEffect(prefs.isLoaded, prefs.autoLaunchScanner, isLocked) {
+        if (prefs.isLoaded && !isLocked && prefs.autoLaunchScanner && !autoLaunchedOnce &&
             pendingShortcutAction == null && pendingSharePayload == null
         ) {
             autoLaunchedOnce = true
@@ -633,8 +674,8 @@ fun HomeScreen(
                     showIdCardSheet = false
                     val title = context.getString(R.string.default_id_card_title, timestampLabel())
                     viewModel.createIdCardDocument(title, f, b) { docId ->
-                        idFrontUri = null
-                        idBackUri = null
+                        idFrontUriStr = null
+                        idBackUriStr = null
                         if (docId != null) onOpenDocument(docId)
                     }
                 }
@@ -711,10 +752,10 @@ fun HomeScreen(
             initialQuad = cropSource.detectedQuad,
             onDismiss = {
                 cropSource.tempFile.delete()
-                pendingCropSource = null
+                setPendingCrop(null)
             },
             onApplyCrop = { chosenQuad ->
-                pendingCropSource = null
+                setPendingCrop(null)
                 val title = context.getString(R.string.default_scan_title, timestampLabel())
                 viewModel.createDocumentFromCroppedFile(
                     title = title,

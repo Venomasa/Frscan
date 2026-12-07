@@ -33,6 +33,15 @@ class NewEnginesTest {
 
         val tinyTap = NormalizedRect(0.5f, 0.5f, 0.505f, 0.505f)
         assertFalse(tinyTap.isUsable())
+
+        // Tight single-line text redaction (wide, thin) must remain usable
+        val tightLine = NormalizedRect(0.10f, 0.40f, 0.35f, 0.408f)
+        assertTrue(tightLine.isUsable())
+
+        // NaN inputs must normalize safely without throwing
+        val nanRect = NormalizedRect(Float.NaN, Float.NaN, 0.2f, 0.2f).normalized()
+        assertEquals(0.0f, nanRect.left, 0.0001f)
+        assertEquals(0.2f, nanRect.right, 0.0001f)
     }
 
     @Test
