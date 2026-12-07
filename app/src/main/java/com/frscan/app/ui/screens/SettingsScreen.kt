@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -77,6 +78,7 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onUpdateAvailable: (AppUpdateInfo) -> Unit,
+    onOpenChangelog: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -345,46 +347,57 @@ fun SettingsScreen(
                     )
                 }
 
-                OutlinedButton(
-                    enabled = !checkingUpdate,
-                    onClick = {
-                        scope.launch {
-                            checkingUpdate = true
-                            val outcome = UpdateChecker.checkForUpdateDetailed(BuildConfig.VERSION_NAME)
-                            if (outcome !is UpdateCheckOutcome.Failed) {
-                                viewModel.recordUpdateCheck(System.currentTimeMillis())
-                            }
-                            checkingUpdate = false
-                            when (outcome) {
-                                is UpdateCheckOutcome.Available -> onUpdateAvailable(outcome.info)
-                                UpdateCheckOutcome.UpToDate -> {
-                                    snackbarHostState.showSnackbar(
-                                        context.getString(R.string.up_to_date, BuildConfig.VERSION_NAME)
-                                    )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        enabled = !checkingUpdate,
+                        onClick = {
+                            scope.launch {
+                                checkingUpdate = true
+                                val outcome = UpdateChecker.checkForUpdateDetailed(BuildConfig.VERSION_NAME)
+                                if (outcome !is UpdateCheckOutcome.Failed) {
+                                    viewModel.recordUpdateCheck(System.currentTimeMillis())
                                 }
-                                UpdateCheckOutcome.Failed -> {
-                                    snackbarHostState.showSnackbar(
-                                        context.getString(R.string.update_check_failed)
-                                    )
+                                checkingUpdate = false
+                                when (outcome) {
+                                    is UpdateCheckOutcome.Available -> onUpdateAvailable(outcome.info)
+                                    UpdateCheckOutcome.UpToDate -> {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.up_to_date, BuildConfig.VERSION_NAME)
+                                        )
+                                    }
+                                    UpdateCheckOutcome.Failed -> {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.update_check_failed)
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                ) {
-                    if (checkingUpdate) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
+                    ) {
+                        if (checkingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            stringResource(
+                                if (checkingUpdate) R.string.checking_updates else R.string.check_updates_now
+                            )
                         )
-                    } else {
-                        Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        stringResource(
-                            if (checkingUpdate) R.string.checking_updates else R.string.check_updates_now
-                        )
-                    )
+
+                    OutlinedButton(onClick = onOpenChangelog) {
+                        Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.release_history_title))
+                    }
                 }
             }
 

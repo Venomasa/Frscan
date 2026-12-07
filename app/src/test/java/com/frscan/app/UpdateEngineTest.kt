@@ -1,5 +1,6 @@
 package com.frscan.app
 
+import com.frscan.app.engine.ReleaseHistory
 import com.frscan.app.engine.ReleaseNotesParser
 import com.frscan.app.engine.ReleaseSectionKind
 import com.frscan.app.engine.SemVer
@@ -175,5 +176,32 @@ class UpdateEngineTest {
         assertEquals(1, parsed.sections.size)
         assertEquals(ReleaseSectionKind.FIXED, parsed.sections[0].kind)
         assertEquals(listOf("Fixed italic issue and link"), parsed.sections[0].items)
+    }
+
+    @Test
+    fun releaseHistory_isStrictlyDescendingBilingualAndIncludesCurrentVersion() {
+        val entries = ReleaseHistory.entries
+        assertTrue(entries.isNotEmpty())
+        assertEquals(BuildConfig.VERSION_NAME, entries.first().version)
+
+        for (i in entries.indices) {
+            val e = entries[i]
+            assertNotNull("Invalid SemVer in ReleaseHistory: ${e.version}", SemVer.parse(e.version))
+            assertTrue(e.summaryEn.isNotBlank())
+            assertTrue(e.summaryAr.isNotBlank())
+            assertEquals("Added EN/AR parity mismatch on ${e.version}", e.addedEn.size, e.addedAr.size)
+            assertEquals("Improved EN/AR parity mismatch on ${e.version}", e.improvedEn.size, e.improvedAr.size)
+            assertEquals("Fixed EN/AR parity mismatch on ${e.version}", e.fixedEn.size, e.fixedAr.size)
+            assertTrue(
+                "Entry ${e.version} must have at least one changelog item",
+                e.addedEn.isNotEmpty() || e.improvedEn.isNotEmpty() || e.fixedEn.isNotEmpty()
+            )
+            if (i > 0) {
+                assertTrue(
+                    "Expected ${entries[i - 1].version} > ${e.version}",
+                    SemVer.isNewerVersion(e.version, entries[i - 1].version)
+                )
+            }
+        }
     }
 }

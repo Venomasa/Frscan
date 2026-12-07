@@ -27,6 +27,7 @@ import com.frscan.app.BuildConfig
 import com.frscan.app.IncomingSharePayload
 import com.frscan.app.engine.UpdateCheckOutcome
 import com.frscan.app.engine.UpdateChecker
+import com.frscan.app.ui.screens.ChangelogScreen
 import com.frscan.app.ui.screens.DocumentScreen
 import com.frscan.app.ui.screens.HomeScreen
 import com.frscan.app.ui.screens.SettingsScreen
@@ -41,6 +42,7 @@ private object Routes {
     const val DOCUMENT = "document/{docId}"
     const val SETTINGS = "settings"
     const val UPDATE = "update"
+    const val CHANGELOG = "changelog"
 
     fun document(docId: Long) = "document/$docId"
 }
@@ -199,6 +201,21 @@ fun FrscanNavHost(
                         launchSingleTop = true
                     }
                 },
+                onOpenChangelog = {
+                    navController.navigate(Routes.CHANGELOG) {
+                        launchSingleTop = true
+                    }
+                },
+                onBack = {
+                    if (navController.previousBackStackEntry != null) {
+                        navController.popBackStack()
+                    }
+                }
+            )
+        }
+
+        composable(Routes.CHANGELOG) {
+            ChangelogScreen(
                 onBack = {
                     if (navController.previousBackStackEntry != null) {
                         navController.popBackStack()

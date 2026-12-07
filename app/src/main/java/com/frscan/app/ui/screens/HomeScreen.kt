@@ -10,8 +10,11 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -90,11 +93,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -130,7 +137,7 @@ private enum class ScanTarget {
     ID_BACK
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
@@ -149,6 +156,7 @@ fun HomeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val docs by viewModel.documents.collectAsState()
+    val allDocs by viewModel.allDocuments.collectAsState()
     val folders by viewModel.folders.collectAsState()
     val activeFolderId by viewModel.activeFolderId.collectAsState()
     val query by viewModel.query.collectAsState()
@@ -157,6 +165,9 @@ fun HomeScreen(
 
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var showCreateFolder by remember { mutableStateOf(false) }
+    var manageFolderTarget by remember { mutableStateOf<FolderEntity?>(null) }
+    var renameFolderTarget by remember { mutableStateOf<FolderEntity?>(null) }
+    var deleteFolderTarget by remember { mutableStateOf<FolderEntity?>(null) }
     var renameTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
     var moveTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
     var mergeTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
@@ -457,6 +468,10 @@ fun HomeScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (searchExpanded) {
+                val searchFocusRequester = remember { FocusRequester() }
+                LaunchedEffect(Unit) {
+                    runCatching { searchFocusRequester.requestFocus() }
+                }
                 TopAppBar(
                     title = {
                         OutlinedTextField(
@@ -464,7 +479,9 @@ fun HomeScreen(
                             onValueChange = viewModel::updateSearchQuery,
                             placeholder = { Text(stringResource(R.string.search_documents)) },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchFocusRequester)
                         )
                     },
                     navigationIcon = {
@@ -519,21 +536,33 @@ fun HomeScreen(
                 ) {
                     OutlinedButton(
                         onClick = { showIdCardSheet = true },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                        enabled = !isBusy,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                     ) {
                         Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.id_card_mode))
+                        Text(
+                            text = stringResource(R.string.id_card_mode),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     Box {
                         OutlinedButton(
                             onClick = { importMenuExpanded = true },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                            enabled = !isBusy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                         ) {
                             Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.import_photos))
+                            Text(
+                                text = stringResource(R.string.import_photos),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         DropdownMenu(
                             expanded = importMenuExpanded,
@@ -561,10 +590,17 @@ fun HomeScreen(
                     Spacer(Modifier.weight(1f))
 
                     ExtendedFloatingActionButton(
-                        onClick = { startScanner(ScanTarget.DOCUMENT) },
+                        onClick = { if (!isBusy) startScanner(ScanTarget.DOCUMENT) },
                         elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 0.dp),
                         icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                        text = { Text(stringResource(R.string.scan_document)) }
+                        text = {
+                            Text(
+                                text = stringResource(R.string.scan_document),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     )
                 }
             }
@@ -589,15 +625,47 @@ fun HomeScreen(
                         )
                     }
                     items(folders, key = { it.id }) { folder ->
-                        FilterChip(
-                            selected = activeFolderId == folder.id,
-                            onClick = {
-                                viewModel.selectFolder(
-                                    if (activeFolderId == folder.id) null else folder.id
-                                )
+                        val isSelected = activeFolderId == folder.id
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
                             },
-                            label = { Text(folder.name) }
-                        )
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                }
+                            ),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        viewModel.selectFolder(if (isSelected) null else folder.id)
+                                    },
+                                    onLongClick = { manageFolderTarget = folder }
+                                )
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = folder.name,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
                     }
                     item {
                         FilterChip(
@@ -632,7 +700,7 @@ fun HomeScreen(
                         items(docs, key = { it.id }) { doc ->
                             DocumentGridCard(
                                 doc = doc,
-                                canMerge = docs.size > 1,
+                                canMerge = allDocs.size > 1,
                                 onClick = { onOpenDocument(doc.id) },
                                 onRename = { renameTarget = doc },
                                 onMove = { moveTarget = doc },
@@ -656,7 +724,7 @@ fun HomeScreen(
                         items(docs, key = { it.id }) { doc ->
                             DocumentListCard(
                                 doc = doc,
-                                canMerge = docs.size > 1,
+                                canMerge = allDocs.size > 1,
                                 onClick = { onOpenDocument(doc.id) },
                                 onRename = { renameTarget = doc },
                                 onMove = { moveTarget = doc },
@@ -708,6 +776,8 @@ fun HomeScreen(
             backUri = idBackUri,
             onScanFront = { startScanner(ScanTarget.ID_FRONT) },
             onScanBack = { startScanner(ScanTarget.ID_BACK) },
+            onPickFrontGallery = { startGalleryPicker(ScanTarget.ID_FRONT) },
+            onPickBackGallery = { startGalleryPicker(ScanTarget.ID_BACK) },
             onCombine = {
                 val f = idFrontUri
                 val b = idBackUri
@@ -748,6 +818,88 @@ fun HomeScreen(
                 showCreateFolder = false
             },
             onDismiss = { showCreateFolder = false }
+        )
+    }
+
+    manageFolderTarget?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { manageFolderTarget = null },
+            title = { Text(folder.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            manageFolderTarget = null
+                            renameFolderTarget = folder
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(stringResource(R.string.rename_folder), modifier = Modifier.weight(1f))
+                    }
+                    TextButton(
+                        onClick = {
+                            manageFolderTarget = null
+                            deleteFolderTarget = folder
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.delete_folder),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { manageFolderTarget = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+
+    renameFolderTarget?.let { folder ->
+        TextInputDialog(
+            title = stringResource(R.string.rename_folder),
+            label = stringResource(R.string.folder_name),
+            initialValue = folder.name,
+            confirmLabel = stringResource(R.string.save),
+            onConfirm = {
+                viewModel.renameFolder(folder.id, it)
+                renameFolderTarget = null
+            },
+            onDismiss = { renameFolderTarget = null }
+        )
+    }
+
+    deleteFolderTarget?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { deleteFolderTarget = null },
+            title = { Text(stringResource(R.string.delete_folder_title)) },
+            text = { Text(stringResource(R.string.delete_folder_message, folder.name)) },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.deleteFolder(folder.id)
+                    deleteFolderTarget = null
+                }) {
+                    Text(stringResource(R.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteFolderTarget = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
         )
     }
 
@@ -824,7 +976,7 @@ fun HomeScreen(
     mergeTarget?.let { anchor ->
         MergeDocumentsDialog(
             anchorDoc = anchor,
-            otherDocs = docs.filter { it.id != anchor.id },
+            otherDocs = allDocs.filter { it.id != anchor.id },
             onMerge = { selectedOtherIds, mergedTitle ->
                 mergeTarget = null
                 viewModel.mergeDocuments(listOf(anchor.id) + selectedOtherIds, mergedTitle) { newId ->
@@ -1148,7 +1300,7 @@ private fun MergeDocumentsDialog(
     onMerge: (List<Long>, String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+    var selectedIds by remember { mutableStateOf(listOf<Long>()) }
     var title by remember(anchorDoc.id) { mutableStateOf("${anchorDoc.title} +") }
 
     AlertDialog(
@@ -1173,28 +1325,46 @@ private fun MergeDocumentsDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     items(otherDocs, key = { it.id }) { doc ->
-                        val checked = doc.id in selectedIds
+                        val orderIdx = selectedIds.indexOf(doc.id)
+                        val checked = orderIdx >= 0
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    selectedIds = if (checked) selectedIds - doc.id else selectedIds + doc.id
-                                }
+                                .toggleable(
+                                    value = checked,
+                                    role = Role.Checkbox,
+                                    onValueChange = {
+                                        selectedIds = if (checked) selectedIds - doc.id else selectedIds + doc.id
+                                    }
+                                )
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(
                                 checked = checked,
-                                onCheckedChange = {
-                                    selectedIds = if (checked) selectedIds - doc.id else selectedIds + doc.id
-                                }
+                                onCheckedChange = null
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = doc.title,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            if (checked) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = "${orderIdx + 2}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1203,7 +1373,7 @@ private fun MergeDocumentsDialog(
         confirmButton = {
             Button(
                 enabled = selectedIds.isNotEmpty() && title.isNotBlank(),
-                onClick = { onMerge(selectedIds.toList(), title.trim()) }
+                onClick = { onMerge(selectedIds, title.trim()) }
             ) {
                 Text(stringResource(R.string.merge_action))
             }
@@ -1226,6 +1396,10 @@ fun TextInputDialog(
     onDismiss: () -> Unit
 ) {
     var text by remember(initialValue) { mutableStateOf(initialValue) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -1235,7 +1409,9 @@ fun TextInputDialog(
                 onValueChange = { text = it.take(64) },
                 label = { Text(label) },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
             )
         },
         confirmButton = {

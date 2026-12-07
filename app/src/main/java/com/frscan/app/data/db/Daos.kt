@@ -15,6 +15,9 @@ interface FolderDao {
     @Insert
     suspend fun insert(folder: FolderEntity): Long
 
+    @Query("UPDATE folders SET name = :name WHERE id = :folderId")
+    suspend fun rename(folderId: Long, name: String)
+
     @Query("DELETE FROM folders WHERE id = :folderId")
     suspend fun deleteById(folderId: Long)
 }

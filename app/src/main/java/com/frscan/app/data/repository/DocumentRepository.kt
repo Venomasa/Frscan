@@ -76,6 +76,12 @@ class DocumentRepository(
         folderDao.insert(FolderEntity(name = cleaned, createdAt = System.currentTimeMillis()))
     }
 
+    suspend fun renameFolder(folderId: Long, newName: String) = withContext(Dispatchers.IO) {
+        val cleaned = newName.trim()
+        if (cleaned.isEmpty()) return@withContext
+        folderDao.rename(folderId, cleaned)
+    }
+
     suspend fun deleteFolder(folderId: Long) = withContext(Dispatchers.IO) {
         folderDao.deleteById(folderId)
     }
@@ -463,6 +469,32 @@ class DocumentRepository(
             documentDao.touch(page.documentId, now)
         }
         true
+    }
+
+    suspend fun applyFilterToAllPages(docId: Long, filterType: PageFilterType): Int = withContext(Dispatchers.IO) {
+        val pages = pageDao.getPages(docId)
+        if (pages.isEmpty()) return@withContext 0
+        val updatedPages = mutableListOf<PageEntity>()
+        val now = System.currentTimeMillis()
+        for (page in pages) {
+            val ok = storage.rerenderProcessedPage(
+                originalPath = page.originalPath,
+                processedPath = page.processedPath,
+                thumbPath = page.thumbPath,
+                filterType = filterType,
+                rotationDegrees = page.rotationDegrees
+            )
+            if (ok) {
+                updatedPages += page.copy(filterType = filterType.name, updatedAt = now)
+            }
+        }
+        if (updatedPages.isNotEmpty()) {
+            db.withTransaction {
+                updatedPages.forEach { pageDao.update(it) }
+                documentDao.touch(docId, now)
+            }
+        }
+        updatedPages.size
     }
 
     suspend fun applyManualCrop(pageId: Long, quad: NormalizedQuad): Boolean = withContext(Dispatchers.IO) {

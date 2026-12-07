@@ -75,6 +75,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -521,6 +522,25 @@ fun DocumentScreen(
                                         label = { Text(stringResource(labelRes)) }
                                     )
                                 }
+                                if (pages.size > 1) {
+                                    item {
+                                        SuggestionChip(
+                                            enabled = !isProcessing,
+                                            onClick = {
+                                                viewModel.applyFilterToAllPages(activeFilter) { count ->
+                                                    if (count > 0) {
+                                                        scope.launch {
+                                                            snackbarHostState.showSnackbar(
+                                                                context.getString(R.string.filter_applied_all, count)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            label = { Text(stringResource(R.string.apply_filter_all)) }
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -747,13 +767,13 @@ fun DocumentScreen(
                                         if (!selectionMode) {
                                             IconButton(
                                                 onClick = { deletePageTarget = page },
-                                                modifier = Modifier.size(32.dp)
+                                                modifier = Modifier.size(44.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.DeleteOutline,
                                                     contentDescription = stringResource(R.string.delete_page),
                                                     tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier.size(18.dp)
+                                                    modifier = Modifier.size(20.dp)
                                                 )
                                             }
                                         }
@@ -1039,7 +1059,7 @@ private fun ZoomablePageImage(
                 .memoryCacheKey("${page.processedPath}_${page.updatedAt}")
                 .diskCacheKey("${page.processedPath}_${page.updatedAt}")
                 .build(),
-            contentDescription = null,
+            contentDescription = stringResource(R.string.page_content_desc, page.pageIndex + 1),
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .fillMaxSize()
@@ -1066,7 +1086,7 @@ private fun EditorDockButton(
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
             Text(text = label, style = MaterialTheme.typography.labelMedium)
         }
     }

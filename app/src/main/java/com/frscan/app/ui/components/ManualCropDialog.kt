@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,14 +43,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -60,6 +65,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal data class DecodedPreviewState(
     val bitmap: Bitmap? = null,
@@ -169,12 +175,30 @@ fun ManualCropDialog(
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White
                     )
-                    IconButton(onClick = { quad = initialQuad }) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = stringResource(R.string.reset),
-                            tint = Color.White
-                        )
+                    Row {
+                        IconButton(
+                            onClick = {
+                                quad = NormalizedQuad(
+                                    topLeftX = 0f, topLeftY = 0f,
+                                    topRightX = 1f, topRightY = 0f,
+                                    bottomRightX = 1f, bottomRightY = 1f,
+                                    bottomLeftX = 0f, bottomLeftY = 1f
+                                )
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CropFree,
+                                contentDescription = stringResource(R.string.full_page),
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(onClick = { quad = initialQuad }) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = stringResource(R.string.reset),
+                                tint = Color.White
+                            )
+                        }
                     }
                 }
 
@@ -209,6 +233,8 @@ fun ManualCropDialog(
                         val dispHdp = with(density) { dispH.toDp() }
                         val handleHitRadiusPx = with(density) { 42.dp.toPx() }
 
+                        val imageBitmap = remember(previewBitmap) { previewBitmap.asImageBitmap() }
+
                         Box(
                             modifier = Modifier
                                 .background(Color.Black)
@@ -216,7 +242,7 @@ fun ManualCropDialog(
                                 .align(Alignment.Center)
                         ) {
                             Image(
-                                bitmap = previewBitmap.asImageBitmap(),
+                                bitmap = imageBitmap,
                                 contentDescription = null,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
@@ -304,7 +330,8 @@ fun ManualCropDialog(
                                     style = Stroke(width = 3.dp.toPx())
                                 )
 
-                                listOf(tl, tr, br, bl).forEachIndexed { idx, pt ->
+                                val cornersList = listOf(tl, tr, br, bl)
+                                cornersList.forEachIndexed { idx, pt ->
                                     val isSelected = idx == activeHandle
                                     drawCircle(
                                         color = if (isSelected) Color.White else Color(0xFF1E40AF),
@@ -316,6 +343,92 @@ fun ManualCropDialog(
                                         radius = if (isSelected) 15.dp.toPx() else 12.dp.toPx(),
                                         center = pt,
                                         style = Stroke(width = 2.5.dp.toPx())
+                                    )
+                                }
+
+                                // Live circular magnifier loupe positioned opposite the active finger
+                                if (activeHandle in 0..3) {
+                                    val normPt = when (activeHandle) {
+                                        0 -> quad.topLeftX to quad.topLeftY
+                                        1 -> quad.topRightX to quad.topRightY
+                                        2 -> quad.bottomRightX to quad.bottomRightY
+                                        else -> quad.bottomLeftX to quad.bottomLeftY
+                                    }
+                                    val loupeRadius = 46.dp.toPx()
+                                    val loupeMargin = 14.dp.toPx()
+                                    val onRightHalf = normPt.first > 0.5f
+                                    val loupeCenter = Offset(
+                                        x = if (onRightHalf) {
+                                            loupeRadius + loupeMargin
+                                        } else {
+                                            (size.width - loupeRadius - loupeMargin).coerceAtLeast(loupeRadius)
+                                        },
+                                        y = loupeRadius + loupeMargin
+                                    )
+
+                                    val srcHalf = (min(imageBitmap.width, imageBitmap.height) * 0.085f)
+                                        .roundToInt().coerceAtLeast(24)
+                                    val cx = (normPt.first * imageBitmap.width).roundToInt()
+                                    val cy = (normPt.second * imageBitmap.height).roundToInt()
+                                    val srcL = (cx - srcHalf).coerceIn(0, (imageBitmap.width - 2).coerceAtLeast(0))
+                                    val srcT = (cy - srcHalf).coerceIn(0, (imageBitmap.height - 2).coerceAtLeast(0))
+                                    val srcW = (srcHalf * 2).coerceAtMost(imageBitmap.width - srcL).coerceAtLeast(1)
+                                    val srcH = (srcHalf * 2).coerceAtMost(imageBitmap.height - srcT).coerceAtLeast(1)
+
+                                    val loupeClip = Path().apply {
+                                        addOval(
+                                            Rect(
+                                                left = loupeCenter.x - loupeRadius,
+                                                top = loupeCenter.y - loupeRadius,
+                                                right = loupeCenter.x + loupeRadius,
+                                                bottom = loupeCenter.y + loupeRadius
+                                            )
+                                        )
+                                    }
+                                    clipPath(loupeClip) {
+                                        drawRect(
+                                            color = Color.Black,
+                                            topLeft = Offset(loupeCenter.x - loupeRadius, loupeCenter.y - loupeRadius),
+                                            size = androidx.compose.ui.geometry.Size(loupeRadius * 2f, loupeRadius * 2f)
+                                        )
+                                        drawImage(
+                                            image = imageBitmap,
+                                            srcOffset = IntOffset(srcL, srcT),
+                                            srcSize = IntSize(srcW, srcH),
+                                            dstOffset = IntOffset(
+                                                (loupeCenter.x - loupeRadius).roundToInt(),
+                                                (loupeCenter.y - loupeRadius).roundToInt()
+                                            ),
+                                            dstSize = IntSize(
+                                                (loupeRadius * 2f).roundToInt(),
+                                                (loupeRadius * 2f).roundToInt()
+                                            )
+                                        )
+                                        val crossLen = 12.dp.toPx()
+                                        drawLine(
+                                            color = Color(0xFF60A5FA),
+                                            start = Offset(loupeCenter.x - crossLen, loupeCenter.y),
+                                            end = Offset(loupeCenter.x + crossLen, loupeCenter.y),
+                                            strokeWidth = 2.dp.toPx()
+                                        )
+                                        drawLine(
+                                            color = Color(0xFF60A5FA),
+                                            start = Offset(loupeCenter.x, loupeCenter.y - crossLen),
+                                            end = Offset(loupeCenter.x, loupeCenter.y + crossLen),
+                                            strokeWidth = 2.dp.toPx()
+                                        )
+                                    }
+                                    drawCircle(
+                                        color = Color.White,
+                                        radius = loupeRadius,
+                                        center = loupeCenter,
+                                        style = Stroke(width = 3.dp.toPx())
+                                    )
+                                    drawCircle(
+                                        color = Color(0xFF1E40AF),
+                                        radius = loupeRadius + 1.5.dp.toPx(),
+                                        center = loupeCenter,
+                                        style = Stroke(width = 1.5.dp.toPx())
                                     )
                                 }
                             }

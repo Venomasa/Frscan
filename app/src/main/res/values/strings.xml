@@ -226,4 +226,19 @@
     <string name="extract_doc_title">New document title</string>
     <string name="extracted_suffix">Extract</string>
     <string name="storage_permission_denied">Storage permission is required to save to Downloads</string>
+
+    <!-- Release History & Productivity -->
+    <string name="release_history_title">Release History</string>
+    <string name="current_version_badge">Current</string>
+    <string name="changelog_added">Added</string>
+    <string name="changelog_improved">Improved</string>
+    <string name="changelog_fixed">Fixed</string>
+    <string name="apply_filter_all">Apply to all</string>
+    <string name="filter_applied_all">Filter applied to all %d pages</string>
+    <string name="rename_folder">Rename folder</string>
+    <string name="delete_folder">Delete folder</string>
+    <string name="delete_folder_title">Delete folder?</string>
+    <string name="delete_folder_message">Delete \"%s\"? Documents inside will stay safely in All.</string>
+    <string name="full_page">Full page</string>
+    <string name="page_content_desc">Page %d</string>
 </resources>

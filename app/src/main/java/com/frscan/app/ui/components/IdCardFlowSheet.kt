@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,11 +15,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -27,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -35,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.frscan.app.R
@@ -46,6 +52,8 @@ fun IdCardFlowSheet(
     backUri: Uri?,
     onScanFront: () -> Unit,
     onScanBack: () -> Unit,
+    onPickFrontGallery: () -> Unit,
+    onPickBackGallery: () -> Unit,
     onCombine: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -58,6 +66,7 @@ fun IdCardFlowSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp),
@@ -90,7 +99,8 @@ fun IdCardFlowSheet(
                     buttonText = if (frontUri == null) stringResource(R.string.scan_front)
                     else stringResource(R.string.retake),
                     uri = frontUri,
-                    onClick = onScanFront,
+                    onScanClick = onScanFront,
+                    onGalleryClick = onPickFrontGallery,
                     modifier = Modifier.weight(1f)
                 )
                 IdSideCard(
@@ -98,7 +108,8 @@ fun IdCardFlowSheet(
                     buttonText = if (backUri == null) stringResource(R.string.scan_back)
                     else stringResource(R.string.retake),
                     uri = backUri,
-                    onClick = onScanBack,
+                    onScanClick = onScanBack,
+                    onGalleryClick = onPickBackGallery,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -119,7 +130,8 @@ private fun IdSideCard(
     label: String,
     buttonText: String,
     uri: Uri?,
-    onClick: () -> Unit,
+    onScanClick: () -> Unit,
+    onGalleryClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -175,11 +187,32 @@ private fun IdSideCard(
                 }
             }
 
-            OutlinedButton(
-                onClick = onClick,
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(buttonText)
+                OutlinedButton(
+                    onClick = onScanClick,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = buttonText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedIconButton(
+                    onClick = onGalleryClick,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhotoLibrary,
+                        contentDescription = stringResource(R.string.use_gallery),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }

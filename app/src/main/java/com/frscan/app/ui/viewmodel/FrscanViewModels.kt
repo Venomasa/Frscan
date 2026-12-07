@@ -82,6 +82,9 @@ class HomeViewModel(
         repository.observeDocuments(folder, q)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val allDocuments: StateFlow<List<DocumentWithMeta>> = repository.observeDocuments(null, "")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     fun selectFolder(folderId: Long?) {
         selectedFolderId.value = folderId
     }
@@ -96,6 +99,21 @@ class HomeViewModel(
 
     fun createFolder(name: String) {
         viewModelScope.launch { runCatching { repository.createFolder(name) } }
+    }
+
+    fun renameFolder(folderId: Long, newName: String) {
+        viewModelScope.launch { runCatching { repository.renameFolder(folderId, newName) } }
+    }
+
+    fun deleteFolder(folderId: Long) {
+        viewModelScope.launch {
+            runCatching {
+                repository.deleteFolder(folderId)
+                if (selectedFolderId.value == folderId) {
+                    selectedFolderId.value = null
+                }
+            }
+        }
     }
 
     fun prepareTempCrop(
@@ -323,6 +341,13 @@ class DocumentViewModel(
     fun applyFilter(pageId: Long, filterType: PageFilterType) {
         runSerializedMutation {
             repository.applyFilter(pageId, filterType)
+        }
+    }
+
+    fun applyFilterToAllPages(filterType: PageFilterType, onDone: (Int) -> Unit) {
+        runSerializedMutation {
+            val count = repository.applyFilterToAllPages(docId, filterType)
+            onDone(count)
         }
     }
 

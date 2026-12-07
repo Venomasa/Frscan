@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
-    <img src="https://img.shields.io/badge/Download-APK%202.93%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Download-APK%202.95%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.3.0-0F172A?style=flat-square" alt="Version 1.3.0" />
+  <img src="https://img.shields.io/badge/Version-1.4.0-0F172A?style=flat-square" alt="Version 1.4.0" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -28,7 +28,7 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/compress.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Edge Detection &amp; 4-Corner Crop</strong></td>
-    <td>Detects document boundaries on gallery imports and camera captures using Sobel edge + background contrast detection, opening an interactive 4-corner perspective cropper.</td>
+    <td>Detects document boundaries using median border sampling and Convex Hull 4-corner fitting, with an interactive perspective cropper featuring a live magnifier loupe.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/id-card.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>ID Card A4 Mode</strong></td>
@@ -75,8 +75,8 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
     <td>Full Arabic (RTL) and English (LTR) localization with live switching and light/dark/system themes.</td>
   </tr>
   <tr>
-    <td width="270"><img src="docs/icons/update.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>In-App GitHub Release Updates</strong></td>
-    <td>Optional check against GitHub Releases displays a full-screen update page with structured release notes and direct APK installation when a newer version is available.</td>
+    <td width="270"><img src="docs/icons/update.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>In-App Updates &amp; Release History</strong></td>
+    <td>Includes an offline bilingual Release History inside Settings alongside an optional HTTPS + SHA-256 verified GitHub Release updater with structured release notes.</td>
   </tr>
 </table>
 

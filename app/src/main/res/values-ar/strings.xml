@@ -230,4 +230,19 @@
     <string name="extract_doc_title">اسم المستند الجديد</string>
     <string name="extracted_suffix">مقتطف</string>
     <string name="storage_permission_denied">يجب منح صلاحية التخزين للحفظ في التنزيلات</string>
+
+    <!-- Release History & Productivity -->
+    <string name="release_history_title">سجل التحديثات</string>
+    <string name="current_version_badge">الحالي</string>
+    <string name="changelog_added">جديد</string>
+    <string name="changelog_improved">تحسينات</string>
+    <string name="changelog_fixed">إصلاحات</string>
+    <string name="apply_filter_all">تطبيق على الكل</string>
+    <string name="filter_applied_all">تم تطبيق الفلتر على كل الصفحات (%d)</string>
+    <string name="rename_folder">إعادة تسمية المجلد</string>
+    <string name="delete_folder">حذف المجلد</string>
+    <string name="delete_folder_title">حذف المجلد؟</string>
+    <string name="delete_folder_message">هل تريد حذف المجلد \"%s\"؟ ستبقى المستندات الموجودة بداخله في قسم الكل.</string>
+    <string name="full_page">الصفحة كاملة</string>
+    <string name="page_content_desc">صفحة %d</string>
 </resources>
