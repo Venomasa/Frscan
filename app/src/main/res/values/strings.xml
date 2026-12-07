@@ -24,6 +24,10 @@
     <string name="no_search_results">No matching documents</string>
     <string name="pages_count_one">%d page</string>
     <string name="pages_count_many">%d pages</string>
+    <plurals name="pages_count">
+        <item quantity="one">%d page</item>
+        <item quantity="other">%d pages</item>
+    </plurals>
     <string name="default_scan_title">Scan %s</string>
     <string name="default_id_card_title">ID Card %s</string>
 
@@ -113,6 +117,7 @@
     <string name="save_to_downloads">Save to Downloads</string>
     <string name="exporting">Preparing file…</string>
     <string name="saved_to_downloads">Saved %1$s (%2$s) to Downloads/Frscan</string>
+    <string name="saved_multiple_to_downloads">Saved %1$d files (%2$s) to Downloads/Frscan</string>
     <string name="export_ready_size">Output size: %s</string>
     <string name="target_exceeded_warning">Actual size is %s — smallest readable size for this page count.</string>
     <string name="export_failed">Export failed. Please try again.</string>
@@ -154,6 +159,7 @@
     <string name="import_photos_gallery">Photos from Gallery</string>
     <string name="import_pdf_file">Import PDF File</string>
     <string name="pdf_import_failed">Could not read this PDF file (it may be password-protected).</string>
+    <string name="pdf_import_truncated">Imported the first %1$d of %2$d pages (50-page limit).</string>
     <string name="merge_with">Merge with…</string>
     <string name="merge_documents_title">Merge Documents</string>
     <string name="merge_select_hint">Select one or more documents to append after \"%s\":</string>

@@ -145,4 +145,35 @@ class UpdateEngineTest {
         assertFalse(UpdateChecker.isAllowedHttpsUrl("file:///etc/passwd"))
         assertFalse(UpdateChecker.isAllowedHttpsUrl("not a url"))
     }
+
+    @Test
+    fun semVer_comparesNumericPreReleaseAndRejectsMalformedTags() {
+        assertTrue(SemVer.isNewerVersion("1.2.0-beta.2", "1.2.0-beta.10"))
+        assertFalse(SemVer.isNewerVersion("1.2.0-beta.10", "1.2.0-beta.2"))
+        assertNull(SemVer.parse("vV1.2.3"))
+        assertNull(SemVer.parse("1.2.3-"))
+    }
+
+    @Test
+    fun releaseNotesParser_handlesH1CodeBlocksColonsAndLinks() {
+        val markdown = """
+            # Frscan 1.2.3
+            Summary: Stability & [privacy](https://example.com) release.
+
+            ### Fixed:
+            - Fixed *italic* issue and [link](https://example.com)
+            ```
+            # This comment inside code block is ignored
+            ```
+
+            ### SHA-256:
+            - deadbeef
+        """.trimIndent()
+
+        val parsed = ReleaseNotesParser.parse(markdown)
+        assertEquals("Stability & privacy release.", parsed.summary)
+        assertEquals(1, parsed.sections.size)
+        assertEquals(ReleaseSectionKind.FIXED, parsed.sections[0].kind)
+        assertEquals(listOf("Fixed italic issue and link"), parsed.sections[0].items)
+    }
 }

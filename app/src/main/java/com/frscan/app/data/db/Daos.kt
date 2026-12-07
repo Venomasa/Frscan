@@ -29,11 +29,14 @@ interface DocumentDao {
             COALESCE((SELECT p.updatedAt FROM pages p WHERE p.documentId = d.id ORDER BY p.pageIndex ASC LIMIT 1), d.updatedAt) AS coverUpdatedAt
         FROM documents d
         WHERE (:folderId IS NULL OR d.folderId = :folderId)
-          AND (:query = '' OR d.title LIKE '%' || :query || '%')
+          AND (:query = '' OR d.title LIKE '%' || :query || '%' ESCAPE '\')
         ORDER BY d.updatedAt DESC
         """
     )
     fun observeDocuments(folderId: Long?, query: String): Flow<List<DocumentWithMeta>>
+
+    @Query("SELECT id FROM documents")
+    suspend fun getAllDocumentIds(): List<Long>
 
     @Query("SELECT * FROM documents WHERE id = :docId LIMIT 1")
     fun observeById(docId: Long): Flow<DocumentEntity?>
@@ -84,9 +87,30 @@ interface PageDao {
     suspend fun shiftIndicesAfter(docId: Long, afterIndex: Int)
 
     @Transaction
+    suspend fun appendPages(docId: Long, pages: List<PageEntity>) {
+        if (pages.isEmpty()) return
+        var nextIndex = getMaxPageIndex(docId) + 1
+        val indexed = pages.map { page -> page.copy(pageIndex = nextIndex++) }
+        insertAll(indexed)
+    }
+
+    @Transaction
     suspend fun insertPageAfter(docId: Long, afterIndex: Int, newPage: PageEntity): Long {
         shiftIndicesAfter(docId, afterIndex)
         return insert(newPage)
+    }
+
+    @Transaction
+    suspend fun replaceAndInsertSplitPage(
+        originalPageId: Long,
+        updatedAt: Long,
+        secondPageTemplate: PageEntity
+    ): Boolean {
+        val current = getById(originalPageId) ?: return false
+        update(current.copy(rotationDegrees = 0, updatedAt = updatedAt))
+        shiftIndicesAfter(current.documentId, current.pageIndex)
+        insert(secondPageTemplate.copy(pageIndex = current.pageIndex + 1, updatedAt = updatedAt))
+        return true
     }
 
     @Query("DELETE FROM pages WHERE id = :pageId")
@@ -111,7 +135,14 @@ interface PageDao {
         val pages = getPages(docId)
         val first = pages.getOrNull(indexA) ?: return
         val second = pages.getOrNull(indexB) ?: return
-        updatePageIndex(first.id, second.pageIndex)
-        updatePageIndex(second.id, first.pageIndex)
+        if (first.id == second.id) return
+        if (first.pageIndex == second.pageIndex) {
+            pages.forEachIndexed { idx, p -> updatePageIndex(p.id, idx) }
+            updatePageIndex(first.id, indexB)
+            updatePageIndex(second.id, indexA)
+        } else {
+            updatePageIndex(first.id, second.pageIndex)
+            updatePageIndex(second.id, first.pageIndex)
+        }
     }
 }

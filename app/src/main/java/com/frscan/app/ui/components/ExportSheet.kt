@@ -64,6 +64,8 @@ import com.frscan.app.engine.PdfExportEngine
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+private enum class ExportAction { SAVE, SHARE }
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ExportSheet(
@@ -82,7 +84,12 @@ fun ExportSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var activeAction by remember { mutableStateOf<ExportAction?>(null) }
+    val isWorking = activeAction != null
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !isWorking }
+    )
 
     val canToggleCurrentPage = currentPage != null && pages.size > 1
     var exportCurrentPageOnly by remember {
@@ -114,7 +121,6 @@ fun ExportSheet(
     var watermarkText by remember { mutableStateOf(bankPreset) }
     var watermarkOpacity by remember { mutableFloatStateOf(0.22f) }
 
-    var isWorking by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var warningText by remember { mutableStateOf<String?>(null) }
 
@@ -309,28 +315,31 @@ fun ExportSheet(
 
             fun performSaveToDownloads() {
                 scope.launch {
-                    isWorking = true
+                    activeAction = ExportAction.SAVE
                     warningText = null
                     statusText = null
                     runCatching {
                         val result = onExportRun(effectiveTitle, effectivePages, buildOptions())
                         val saved = exportEngine.saveToDownloads(result)
                         val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
-                        statusText = context.getString(R.string.export_ready_size, sizeStr)
                         if (result.targetExceededWarning) {
                             warningText = context.getString(R.string.target_exceeded_warning, sizeStr)
                         }
                         if (saved.isNotEmpty()) {
-                            onShowMessage(
+                            val savedMsg = if (saved.size == 1) {
                                 context.getString(R.string.saved_to_downloads, saved.first(), sizeStr)
-                            )
+                            } else {
+                                context.getString(R.string.saved_multiple_to_downloads, saved.size, sizeStr)
+                            }
+                            statusText = savedMsg
+                            onShowMessage(savedMsg)
                         } else {
                             warningText = context.getString(R.string.export_failed)
                         }
                     }.onFailure {
                         warningText = context.getString(R.string.export_failed)
                     }
-                    isWorking = false
+                    activeAction = null
                 }
             }
 
@@ -367,16 +376,26 @@ fun ExportSheet(
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    if (activeAction == ExportAction.SAVE) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.save_to_downloads))
+                    Text(
+                        if (activeAction == ExportAction.SAVE) stringResource(R.string.exporting)
+                        else stringResource(R.string.save_to_downloads)
+                    )
                 }
 
                 Button(
                     enabled = !isWorking && effectivePages.isNotEmpty(),
                     onClick = {
                         scope.launch {
-                            isWorking = true
+                            activeAction = ExportAction.SHARE
                             warningText = null
                             statusText = null
                             runCatching {
@@ -394,12 +413,12 @@ fun ExportSheet(
                             }.onFailure {
                                 warningText = context.getString(R.string.export_failed)
                             }
-                            isWorking = false
+                            activeAction = null
                         }
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    if (isWorking) {
+                    if (activeAction == ExportAction.SHARE) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
@@ -410,7 +429,7 @@ fun ExportSheet(
                     }
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (isWorking) stringResource(R.string.exporting)
+                        if (activeAction == ExportAction.SHARE) stringResource(R.string.exporting)
                         else stringResource(R.string.share_action)
                     )
                 }

@@ -2,6 +2,7 @@ package com.frscan.app.engine
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import kotlin.math.hypot
@@ -18,19 +19,59 @@ data class NormalizedQuad(
     val bottomLeftX: Float = 0.06f,
     val bottomLeftY: Float = 0.94f
 ) {
+    private fun safeCoord(v: Float, fallback: Float): Float =
+        if (v.isFinite()) v.coerceIn(0f, 1f) else fallback
+
     fun clamped(): NormalizedQuad = NormalizedQuad(
-        topLeftX = topLeftX.coerceIn(0f, 1f),
-        topLeftY = topLeftY.coerceIn(0f, 1f),
-        topRightX = topRightX.coerceIn(0f, 1f),
-        topRightY = topRightY.coerceIn(0f, 1f),
-        bottomRightX = bottomRightX.coerceIn(0f, 1f),
-        bottomRightY = bottomRightY.coerceIn(0f, 1f),
-        bottomLeftX = bottomLeftX.coerceIn(0f, 1f),
-        bottomLeftY = bottomLeftY.coerceIn(0f, 1f)
+        topLeftX = safeCoord(topLeftX, 0.06f),
+        topLeftY = safeCoord(topLeftY, 0.06f),
+        topRightX = safeCoord(topRightX, 0.94f),
+        topRightY = safeCoord(topRightY, 0.06f),
+        bottomRightX = safeCoord(bottomRightX, 0.94f),
+        bottomRightY = safeCoord(bottomRightY, 0.94f),
+        bottomLeftX = safeCoord(bottomLeftX, 0.06f),
+        bottomLeftY = safeCoord(bottomLeftY, 0.94f)
     )
 }
 
 object PerspectiveCropEngine {
+
+    const val MAX_WARP_DIMENSION = 3200
+
+    /**
+     * Pure geometry check: verifies the 4 corners form a strictly clockwise convex quad
+     * (in Android screen coordinates: +X right, +Y down) so perspective warp never mirrors
+     * or creates bowtie singularities.
+     */
+    fun isValidClockwiseConvexQuad(quad: NormalizedQuad): Boolean {
+        val q = quad.clamped()
+        val xs = floatArrayOf(q.topLeftX, q.topRightX, q.bottomRightX, q.bottomLeftX)
+        val ys = floatArrayOf(q.topLeftY, q.topRightY, q.bottomRightY, q.bottomLeftY)
+        for (i in 0 until 4) {
+            val x1 = xs[(i + 1) % 4] - xs[i]
+            val y1 = ys[(i + 1) % 4] - ys[i]
+            val x2 = xs[(i + 2) % 4] - xs[(i + 1) % 4]
+            val y2 = ys[(i + 2) % 4] - ys[(i + 1) % 4]
+            val cross = x1 * y2 - y1 * x2
+            if (cross <= 1e-4f) return false
+        }
+        return true
+    }
+
+    /**
+     * Pure proportional dimension clamp so cropping a high-res page never squishes its aspect ratio.
+     */
+    fun computeOutputDimensions(rawW: Float, rawH: Float, maxDim: Int = MAX_WARP_DIMENSION): Pair<Int, Int> {
+        var w = if (rawW.isFinite()) rawW.coerceAtLeast(64f) else 64f
+        var h = if (rawH.isFinite()) rawH.coerceAtLeast(64f) else 64f
+        val longest = max(w, h)
+        if (longest > maxDim) {
+            val scale = maxDim.toFloat() / longest
+            w *= scale
+            h *= scale
+        }
+        return max(64, w.roundToInt()) to max(64, h.roundToInt())
+    }
 
     /**
      * Warps the 4-corner normalized quad in [source] into an upright rectangular Bitmap
@@ -38,6 +79,11 @@ object PerspectiveCropEngine {
      */
     fun warpCrop(source: Bitmap, quad: NormalizedQuad): Bitmap {
         val q = quad.clamped()
+        if (!isValidClockwiseConvexQuad(q)) {
+            return source.copy(Bitmap.Config.ARGB_8888, false)
+                ?: throw IllegalStateException("Failed to copy bitmap")
+        }
+
         val w = source.width.toFloat()
         val h = source.height.toFloat()
 
@@ -55,8 +101,10 @@ object PerspectiveCropEngine {
         val leftHeight = hypot(blX - tlX, blY - tlY)
         val rightHeight = hypot(brX - trX, brY - trY)
 
-        val dstW = max(64, max(topWidth, bottomWidth).roundToInt()).coerceAtMost(3200)
-        val dstH = max(64, max(leftHeight, rightHeight).roundToInt()).coerceAtMost(3200)
+        val (dstW, dstH) = computeOutputDimensions(
+            rawW = max(topWidth, bottomWidth),
+            rawH = max(leftHeight, rightHeight)
+        )
 
         val srcPts = floatArrayOf(
             tlX, tlY,
@@ -75,12 +123,19 @@ object PerspectiveCropEngine {
         val ok = matrix.setPolyToPoly(srcPts, 0, dstPts, 0, 4)
         if (!ok) {
             return source.copy(Bitmap.Config.ARGB_8888, false)
+                ?: throw IllegalStateException("Failed to copy bitmap")
         }
 
         val out = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        canvas.drawBitmap(source, matrix, paint)
-        return out
+        try {
+            val canvas = Canvas(out)
+            canvas.drawColor(Color.WHITE)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(source, matrix, paint)
+            return out
+        } catch (t: Throwable) {
+            out.recycle()
+            throw t
+        }
     }
 }

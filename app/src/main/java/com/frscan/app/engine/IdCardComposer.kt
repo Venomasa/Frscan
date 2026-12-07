@@ -9,6 +9,9 @@ import android.graphics.Rect
 import android.graphics.RectF
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class IdCardRect(
     val left: Int,
@@ -76,10 +79,24 @@ object IdCardComposer {
     }
 
     /**
+     * Pure fit-center helper so non-ID-1 photos fit inside [target] without stretching faces or text.
+     */
+    fun computeFitCenterRect(srcW: Int, srcH: Int, target: IdCardRect): IdCardRect {
+        if (srcW <= 0 || srcH <= 0 || target.width <= 0 || target.height <= 0) return target
+        val scale = min(target.width.toFloat() / srcW.toFloat(), target.height.toFloat() / srcH.toFloat())
+        val drawW = (srcW * scale).roundToInt().coerceAtLeast(1)
+        val drawH = (srcH * scale).roundToInt().coerceAtLeast(1)
+        val left = target.left + (target.width - drawW) / 2
+        val top = target.top + (target.height - drawH) / 2
+        return IdCardRect(left = left, top = top, right = left + drawW, bottom = top + drawH)
+    }
+
+    /**
      * Composes [frontFile] and [backFile] onto a white A4 JPEG written to [outputFile].
      * Streams one side at a time and recycles all bitmaps in finally blocks.
+     * Returns true only when both sides decode and the JPEG writes successfully.
      */
-    fun composeIdCardA4(frontFile: File, backFile: File, outputFile: File) {
+    fun composeIdCardA4(frontFile: File, backFile: File, outputFile: File): Boolean {
         val canvasBitmap = Bitmap.createBitmap(A4_WIDTH_PX, A4_HEIGHT_PX, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(canvasBitmap)
@@ -93,13 +110,19 @@ object IdCardComposer {
                 strokeWidth = 2f
             }
 
-            drawCard(canvas, frontFile, layout.frontRect, bitmapPaint, borderPaint)
-            drawCard(canvas, backFile, layout.backRect, bitmapPaint, borderPaint)
+            if (!drawCard(canvas, frontFile, layout.frontRect, bitmapPaint, borderPaint)) return false
+            if (!drawCard(canvas, backFile, layout.backRect, bitmapPaint, borderPaint)) return false
 
             outputFile.parentFile?.mkdirs()
-            FileOutputStream(outputFile).use { out ->
-                canvasBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            val ok = FileOutputStream(outputFile).use { out ->
+                val compressed = canvasBitmap.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                out.flush()
+                compressed
             }
+            if (!ok) {
+                outputFile.delete()
+            }
+            return ok
         } finally {
             canvasBitmap.recycle()
         }
@@ -111,8 +134,8 @@ object IdCardComposer {
         target: IdCardRect,
         bitmapPaint: Paint,
         borderPaint: Paint
-    ) {
-        val decoded = decodeSampled(file, target.width, target.height) ?: return
+    ): Boolean {
+        val decoded = decodeSampled(file, target.width, target.height) ?: return false
         // If user photographed card vertically, rotate 90° so it matches landscape ID-1 card orientation
         val oriented = if (decoded.height > decoded.width * 1.15f) {
             try {
@@ -125,30 +148,36 @@ object IdCardComposer {
         }
 
         try {
+            val fitted = computeFitCenterRect(oriented.width, oriented.height, target)
             val srcRect = Rect(0, 0, oriented.width, oriented.height)
             val dstRect = RectF(
-                target.left.toFloat(),
-                target.top.toFloat(),
-                target.right.toFloat(),
-                target.bottom.toFloat()
+                fitted.left.toFloat(),
+                fitted.top.toFloat(),
+                fitted.right.toFloat(),
+                fitted.bottom.toFloat()
             )
             canvas.drawBitmap(oriented, srcRect, dstRect, bitmapPaint)
             canvas.drawRect(dstRect, borderPaint)
+            return true
         } finally {
             oriented.recycle()
         }
     }
 
     private fun decodeSampled(file: File, reqWidth: Int, reqHeight: Int): Bitmap? {
+        if (!file.exists()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
+        val targetLong = max(reqWidth, reqHeight)
         var inSampleSize = 1
-        while (bounds.outWidth / inSampleSize > reqWidth * 2 &&
-            bounds.outHeight / inSampleSize > reqHeight * 2
-        ) {
+        var w = bounds.outWidth
+        var h = bounds.outHeight
+        while (w / 2 >= targetLong || h / 2 >= targetLong) {
             inSampleSize *= 2
+            w /= 2
+            h /= 2
         }
 
         val opts = BitmapFactory.Options().apply {

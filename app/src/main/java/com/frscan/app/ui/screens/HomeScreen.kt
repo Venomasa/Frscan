@@ -32,11 +32,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -88,8 +90,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -181,7 +185,11 @@ fun HomeScreen(
 
     var showIdCardSheet by rememberSaveable { mutableStateOf(false) }
     var idFrontUriStr by rememberSaveable { mutableStateOf<String?>(null) }
+    var idFrontApplyExif by rememberSaveable { mutableStateOf(true) }
+    var idFrontLockPortrait by rememberSaveable { mutableStateOf(false) }
     var idBackUriStr by rememberSaveable { mutableStateOf<String?>(null) }
+    var idBackApplyExif by rememberSaveable { mutableStateOf(true) }
+    var idBackLockPortrait by rememberSaveable { mutableStateOf(false) }
     val idFrontUri: Uri? = remember(idFrontUriStr) { idFrontUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() } }
     val idBackUri: Uri? = remember(idBackUriStr) { idBackUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() } }
 
@@ -243,10 +251,14 @@ fun HomeScreen(
             }
             ScanTarget.ID_FRONT -> {
                 idFrontUriStr = uris.first().toString()
+                idFrontApplyExif = applyExif
+                idFrontLockPortrait = lockPortrait
                 showIdCardSheet = true
             }
             ScanTarget.ID_BACK -> {
                 idBackUriStr = uris.first().toString()
+                idBackApplyExif = applyExif
+                idBackLockPortrait = lockPortrait
                 showIdCardSheet = true
             }
         }
@@ -256,9 +268,20 @@ fun HomeScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            viewModel.importPdfDocument(uri) { docId ->
-                if (docId != null) {
-                    onOpenDocument(docId)
+            viewModel.importPdfDocument(uri) { summary ->
+                if (summary != null) {
+                    if (summary.wasTruncated) {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                context.getString(
+                                    R.string.pdf_import_truncated,
+                                    summary.importedPages,
+                                    summary.totalPages
+                                )
+                            )
+                        }
+                    }
+                    onOpenDocument(summary.docId)
                 } else {
                     scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.pdf_import_failed)) }
                 }
@@ -376,9 +399,20 @@ fun HomeScreen(
         onConsumeShare()
         when (payload) {
             is IncomingSharePayload.Pdf -> {
-                viewModel.importPdfDocument(payload.uri) { docId ->
-                    if (docId != null) {
-                        onOpenDocument(docId)
+                viewModel.importPdfDocument(payload.uri) { summary ->
+                    if (summary != null) {
+                        if (summary.wasTruncated) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    context.getString(
+                                        R.string.pdf_import_truncated,
+                                        summary.importedPages,
+                                        summary.totalPages
+                                    )
+                                )
+                            }
+                        }
+                        onOpenDocument(summary.docId)
                     } else {
                         scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.pdf_import_failed)) }
                     }
@@ -644,7 +678,14 @@ fun HomeScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f)),
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator()
@@ -673,10 +714,22 @@ fun HomeScreen(
                 if (f != null && b != null) {
                     showIdCardSheet = false
                     val title = context.getString(R.string.default_id_card_title, timestampLabel())
-                    viewModel.createIdCardDocument(title, f, b) { docId ->
+                    viewModel.createIdCardDocument(
+                        title = title,
+                        frontUri = f,
+                        backUri = b,
+                        frontApplyExif = idFrontApplyExif,
+                        frontLockPortrait = idFrontLockPortrait,
+                        backApplyExif = idBackApplyExif,
+                        backLockPortrait = idBackLockPortrait
+                    ) { docId ->
                         idFrontUriStr = null
                         idBackUriStr = null
-                        if (docId != null) onOpenDocument(docId)
+                        if (docId != null) {
+                            onOpenDocument(docId)
+                        } else {
+                            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.scan_failed)) }
+                        }
                     }
                 }
             },
@@ -894,11 +947,7 @@ private fun DocumentListCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val pagesText = if (doc.pageCount == 1) {
-                    stringResource(R.string.pages_count_one, 1)
-                } else {
-                    stringResource(R.string.pages_count_many, doc.pageCount)
-                }
+                val pagesText = pluralStringResource(R.plurals.pages_count, doc.pageCount, doc.pageCount)
                 val dateStr = DateUtils.getRelativeTimeSpanString(
                     doc.updatedAt,
                     System.currentTimeMillis(),
@@ -974,11 +1023,7 @@ private fun DocumentGridCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val pagesText = if (doc.pageCount == 1) {
-                        stringResource(R.string.pages_count_one, 1)
-                    } else {
-                        stringResource(R.string.pages_count_many, doc.pageCount)
-                    }
+                    val pagesText = pluralStringResource(R.plurals.pages_count, doc.pageCount, doc.pageCount)
                     Text(
                         text = pagesText,
                         style = MaterialTheme.typography.labelMedium,
@@ -1220,15 +1265,21 @@ private fun MoveFolderDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.move_to_folder)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 TextButton(
                     onClick = { onSelect(null) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = stringResource(R.string.no_folder) +
-                            if (currentFolderId == null) " ✓" else ""
+                        text = stringResource(R.string.no_folder),
+                        modifier = Modifier.weight(1f)
                     )
+                    if (currentFolderId == null) {
+                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
                 }
                 folders.forEach { folder ->
                     TextButton(
@@ -1236,9 +1287,12 @@ private fun MoveFolderDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = folder.name +
-                                if (currentFolderId == folder.id) " ✓" else ""
+                            text = folder.name,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (currentFolderId == folder.id) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }

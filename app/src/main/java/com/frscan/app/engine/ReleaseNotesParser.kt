@@ -43,6 +43,7 @@ object ReleaseNotesParser {
         var currentKind = ReleaseSectionKind.GENERAL
         var currentItems = mutableListOf<String>()
         var skipCurrentSection = false
+        var inFencedCodeBlock = false
 
         fun flushSection() {
             if (!skipCurrentSection && currentItems.isNotEmpty() && currentTitle != null) {
@@ -59,14 +60,19 @@ object ReleaseNotesParser {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) continue
 
+            if (trimmed.startsWith("```")) {
+                inFencedCodeBlock = !inFencedCodeBlock
+                continue
+            }
+            if (inFencedCodeBlock) continue
+
             if (trimmed.startsWith("#")) {
                 val heading = trimmed.trimStart('#').trim()
-                val normalized = heading.lowercase()
+                val normalized = heading.lowercase().trimEnd(':').trim()
 
-                // Skip top-level release title lines like "## Frscan 1.1.0"
-                if (trimmed.startsWith("## ") && !trimmed.startsWith("### ") &&
-                    (normalized.startsWith("frscan") || normalized.startsWith("release"))
-                ) {
+                // Skip top-level release title lines like "# Frscan 1.1.0" or "## Frscan 1.1.0"
+                val isTopHeading = (trimmed.startsWith("# ") || trimmed.startsWith("## ")) && !trimmed.startsWith("### ")
+                if (isTopHeading && (normalized.startsWith("frscan") || normalized.startsWith("release"))) {
                     continue
                 }
 
@@ -79,7 +85,7 @@ object ReleaseNotesParser {
                 }
 
                 skipCurrentSection = false
-                currentTitle = heading
+                currentTitle = heading.trimEnd(':').trim()
                 currentKind = classifyHeading(normalized)
                 continue
             }
@@ -137,8 +143,10 @@ object ReleaseNotesParser {
 
     private fun cleanInlineMarkdown(raw: String): String {
         return raw.trim()
+            .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
             .replace(Regex("\\*\\*(.+?)\\*\\*"), "$1")
             .replace(Regex("__(.+?)__"), "$1")
+            .replace(Regex("(?<!\\*)\\*([^*]+?)\\*(?!\\*)"), "$1")
             .replace("`", "")
             .replace(Regex("\\s+"), " ")
             .trim()

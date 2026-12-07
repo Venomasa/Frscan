@@ -17,22 +17,50 @@ data class SemVer(
             preRelease == null && other.preRelease == null -> 0
             preRelease == null -> 1
             other.preRelease == null -> -1
-            else -> preRelease.compareTo(other.preRelease, ignoreCase = true)
+            else -> comparePreRelease(preRelease, other.preRelease)
         }
     }
 
     companion object {
+        private fun comparePreRelease(a: String, b: String): Int {
+            val partsA = a.split('.')
+            val partsB = b.split('.')
+            val len = minOf(partsA.size, partsB.size)
+            for (i in 0 until len) {
+                val segA = partsA[i]
+                val segB = partsB[i]
+                val numA = segA.toLongOrNull()
+                val numB = segB.toLongOrNull()
+                val cmp = when {
+                    numA != null && numB != null -> numA.compareTo(numB)
+                    numA != null -> -1 // SemVer 2.0.0: numeric identifiers have lower precedence than non-numeric
+                    numB != null -> 1
+                    else -> segA.compareTo(segB, ignoreCase = true)
+                }
+                if (cmp != 0) return cmp
+            }
+            return partsA.size.compareTo(partsB.size)
+        }
+
         fun parse(raw: String): SemVer? {
-            val cleaned = raw.trim()
-                .removePrefix("v")
-                .removePrefix("V")
-                .substringBefore("+")
-                .trim()
+            val trimmed = raw.trim()
+            val strippedPrefix = if (trimmed.startsWith('v') || trimmed.startsWith('V')) {
+                trimmed.substring(1)
+            } else {
+                trimmed
+            }
+            val cleaned = strippedPrefix.substringBefore("+").trim()
             if (cleaned.isEmpty()) return null
 
             val dashIdx = cleaned.indexOf('-')
             val corePart = if (dashIdx >= 0) cleaned.substring(0, dashIdx) else cleaned
-            val prePart = if (dashIdx >= 0) cleaned.substring(dashIdx + 1).ifBlank { null } else null
+            val prePart = if (dashIdx >= 0) {
+                val candidate = cleaned.substring(dashIdx + 1)
+                if (candidate.isBlank()) return null
+                candidate
+            } else {
+                null
+            }
 
             val parts = corePart.split('.')
             if (parts.size !in 2..3) return null

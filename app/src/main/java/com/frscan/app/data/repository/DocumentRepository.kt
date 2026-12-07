@@ -1,6 +1,7 @@
 package com.frscan.app.data.repository
 
 import android.net.Uri
+import androidx.room.withTransaction
 import com.frscan.app.data.db.DocumentEntity
 import com.frscan.app.data.db.DocumentWithMeta
 import com.frscan.app.data.db.FolderEntity
@@ -15,14 +16,38 @@ import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.PageFilterType
 import com.frscan.app.engine.PdfImportEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
+
+data class PdfImportSummary(
+    val docId: Long,
+    val importedPages: Int,
+    val totalPages: Int,
+    val wasTruncated: Boolean
+)
 
 class DocumentRepository(
     private val db: FrscanDatabase,
     private val storage: ScanFileStorage
 ) {
+    companion object {
+        fun escapeSqlLikeQuery(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            return trimmed
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+        }
+
+        fun normalizeRotation(currentDegrees: Int, deltaDegrees: Int): Int {
+            return ((currentDegrees + deltaDegrees) % 360 + 360) % 360
+        }
+    }
+
     private val folderDao = db.folderDao()
     private val documentDao = db.documentDao()
     private val pageDao = db.pageDao()
@@ -30,7 +55,7 @@ class DocumentRepository(
     fun observeFolders(): Flow<List<FolderEntity>> = folderDao.observeAll()
 
     fun observeDocuments(folderId: Long?, query: String): Flow<List<DocumentWithMeta>> {
-        return documentDao.observeDocuments(folderId, query.trim())
+        return documentDao.observeDocuments(folderId, escapeSqlLikeQuery(query))
     }
 
     fun observeDocument(docId: Long): Flow<DocumentEntity?> = documentDao.observeById(docId)
@@ -59,6 +84,13 @@ class DocumentRepository(
         return storage.prepareTempImageForCrop(uri, lockPortrait)
     }
 
+    private suspend fun rollbackDocument(docId: Long) {
+        withContext(NonCancellable + Dispatchers.IO) {
+            runCatching { documentDao.deleteById(docId) }
+            runCatching { storage.deleteDocumentFiles(docId) }
+        }
+    }
+
     suspend fun createDocumentFromCroppedFile(
         title: String,
         sourceFile: File,
@@ -76,35 +108,39 @@ class DocumentRepository(
                 isIdCard = false
             )
         )
-        val files = storage.importCroppedFileToPageFiles(
-            docId = docId,
-            sourceFile = sourceFile,
-            quad = quad,
-            applyEnhancedFilter = applyEnhancedFilter
-        )
-        sourceFile.delete()
+        try {
+            val files = storage.importCroppedFileToPageFiles(
+                docId = docId,
+                sourceFile = sourceFile,
+                quad = quad,
+                applyEnhancedFilter = applyEnhancedFilter
+            )
+            if (files == null) {
+                rollbackDocument(docId)
+                return@withContext null
+            }
 
-        if (files == null) {
-            documentDao.deleteById(docId)
-            storage.deleteDocumentFiles(docId)
-            return@withContext null
-        }
-
-        pageDao.insertAll(
-            listOf(
-                PageEntity(
-                    documentId = docId,
-                    pageIndex = 0,
-                    originalPath = files.originalPath,
-                    processedPath = files.processedPath,
-                    thumbPath = files.thumbPath,
-                    filterType = files.appliedFilter.name,
-                    rotationDegrees = 0,
-                    updatedAt = now
+            pageDao.insertAll(
+                listOf(
+                    PageEntity(
+                        documentId = docId,
+                        pageIndex = 0,
+                        originalPath = files.originalPath,
+                        processedPath = files.processedPath,
+                        thumbPath = files.thumbPath,
+                        filterType = files.appliedFilter.name,
+                        rotationDegrees = 0,
+                        updatedAt = now
+                    )
                 )
             )
-        )
-        docId
+            docId
+        } catch (t: Throwable) {
+            rollbackDocument(docId)
+            throw t
+        } finally {
+            sourceFile.delete()
+        }
     }
 
     suspend fun createDocumentFromUris(
@@ -128,44 +164,48 @@ class DocumentRepository(
             )
         )
 
-        val pages = mutableListOf<PageEntity>()
-        uris.forEachIndexed { _, uri ->
-            val files = storage.importUriToPageFiles(
-                docId = docId,
-                sourceUri = uri,
-                autoEnhance = autoEnhance,
-                applyExif = applyExif,
-                lockPortrait = lockPortrait
-            )
-            if (files != null) {
-                pages += PageEntity(
-                    documentId = docId,
-                    pageIndex = pages.size,
-                    originalPath = files.originalPath,
-                    processedPath = files.processedPath,
-                    thumbPath = files.thumbPath,
-                    filterType = files.appliedFilter.name,
-                    rotationDegrees = 0,
-                    updatedAt = now
+        try {
+            val pages = mutableListOf<PageEntity>()
+            uris.forEach { uri ->
+                val files = storage.importUriToPageFiles(
+                    docId = docId,
+                    sourceUri = uri,
+                    autoEnhance = autoEnhance,
+                    applyExif = applyExif,
+                    lockPortrait = lockPortrait
                 )
+                if (files != null) {
+                    pages += PageEntity(
+                        documentId = docId,
+                        pageIndex = pages.size,
+                        originalPath = files.originalPath,
+                        processedPath = files.processedPath,
+                        thumbPath = files.thumbPath,
+                        filterType = files.appliedFilter.name,
+                        rotationDegrees = 0,
+                        updatedAt = now
+                    )
+                }
             }
-        }
 
-        if (pages.isEmpty()) {
-            documentDao.deleteById(docId)
-            storage.deleteDocumentFiles(docId)
-            return@withContext null
-        }
+            if (pages.isEmpty()) {
+                rollbackDocument(docId)
+                return@withContext null
+            }
 
-        pageDao.insertAll(pages)
-        docId
+            pageDao.insertAll(pages)
+            docId
+        } catch (t: Throwable) {
+            rollbackDocument(docId)
+            throw t
+        }
     }
 
     suspend fun importPdfDocument(
         pdfImportEngine: PdfImportEngine,
         pdfUri: Uri,
         folderId: Long? = null
-    ): Long? = withContext(Dispatchers.IO) {
+    ): PdfImportSummary? = withContext(Dispatchers.IO) {
         val imported = pdfImportEngine.renderPdfPages(pdfUri) ?: return@withContext null
         val now = System.currentTimeMillis()
         val docId = documentDao.insert(
@@ -178,8 +218,8 @@ class DocumentRepository(
             )
         )
 
-        val pages = mutableListOf<PageEntity>()
         try {
+            val pages = mutableListOf<PageEntity>()
             for (tempFile in imported.pageFiles) {
                 val files = storage.importFileToPageFiles(
                     docId = docId,
@@ -200,18 +240,25 @@ class DocumentRepository(
                     )
                 }
             }
+
+            if (pages.isEmpty()) {
+                rollbackDocument(docId)
+                return@withContext null
+            }
+
+            pageDao.insertAll(pages)
+            PdfImportSummary(
+                docId = docId,
+                importedPages = pages.size,
+                totalPages = imported.totalPageCount,
+                wasTruncated = imported.wasTruncated
+            )
+        } catch (t: Throwable) {
+            rollbackDocument(docId)
+            throw t
         } finally {
             imported.pageFiles.forEach { it.delete() }
         }
-
-        if (pages.isEmpty()) {
-            documentDao.deleteById(docId)
-            storage.deleteDocumentFiles(docId)
-            return@withContext null
-        }
-
-        pageDao.insertAll(pages)
-        docId
     }
 
     suspend fun mergeDocuments(
@@ -231,54 +278,67 @@ class DocumentRepository(
             )
         )
 
-        val mergedPages = mutableListOf<PageEntity>()
-        for (srcId in sourceDocIds) {
-            val srcPages = pageDao.getPages(srcId)
-            for (srcPage in srcPages) {
-                val copied = storage.copyPageFilesToDoc(newDocId, srcPage)
-                mergedPages += PageEntity(
-                    documentId = newDocId,
-                    pageIndex = mergedPages.size,
-                    originalPath = copied.originalPath,
-                    processedPath = copied.processedPath,
-                    thumbPath = copied.thumbPath,
-                    filterType = srcPage.filterType,
-                    rotationDegrees = srcPage.rotationDegrees,
-                    updatedAt = now
-                )
+        try {
+            val mergedPages = mutableListOf<PageEntity>()
+            for (srcId in sourceDocIds) {
+                val srcPages = pageDao.getPages(srcId)
+                for (srcPage in srcPages) {
+                    val copied = storage.copyPageFilesToDoc(newDocId, srcPage) ?: continue
+                    mergedPages += PageEntity(
+                        documentId = newDocId,
+                        pageIndex = mergedPages.size,
+                        originalPath = copied.originalPath,
+                        processedPath = copied.processedPath,
+                        thumbPath = copied.thumbPath,
+                        filterType = srcPage.filterType,
+                        rotationDegrees = srcPage.rotationDegrees,
+                        updatedAt = now
+                    )
+                }
             }
-        }
 
-        if (mergedPages.isEmpty()) {
-            documentDao.deleteById(newDocId)
-            storage.deleteDocumentFiles(newDocId)
-            return@withContext null
-        }
+            if (mergedPages.isEmpty()) {
+                rollbackDocument(newDocId)
+                return@withContext null
+            }
 
-        pageDao.insertAll(mergedPages)
-        newDocId
+            pageDao.insertAll(mergedPages)
+            newDocId
+        } catch (t: Throwable) {
+            rollbackDocument(newDocId)
+            throw t
+        }
     }
 
     suspend fun createIdCardDocument(
         title: String,
         frontUri: Uri,
         backUri: Uri,
-        folderId: Long? = null
+        folderId: Long? = null,
+        frontApplyExif: Boolean = true,
+        frontLockPortrait: Boolean = false,
+        backApplyExif: Boolean = true,
+        backLockPortrait: Boolean = false
     ): Long? = withContext(Dispatchers.IO) {
-        val frontTmp = File(storage.cameraTempDir, "id_front_${System.currentTimeMillis()}.jpg")
-        val backTmp = File(storage.cameraTempDir, "id_back_${System.currentTimeMillis()}.jpg")
-        val combinedTmp = File(storage.cameraTempDir, "id_a4_${System.currentTimeMillis()}.jpg")
+        var frontTmp: File? = null
+        var backTmp: File? = null
+        val combinedTmp = File(storage.cameraTempDir, "id_a4_${UUID.randomUUID().toString().take(12)}.jpg")
+        var createdDocId: Long? = null
 
         try {
-            val frontDocIdPlaceholder = -1L
-            val fSet = storage.importUriToPageFiles(frontDocIdPlaceholder, frontUri) ?: return@withContext null
-            val bSet = storage.importUriToPageFiles(frontDocIdPlaceholder, backUri) ?: return@withContext null
+            frontTmp = storage.decodeUriToTempJpeg(
+                sourceUri = frontUri,
+                applyExif = frontApplyExif,
+                lockPortrait = frontLockPortrait
+            ) ?: return@withContext null
+            backTmp = storage.decodeUriToTempJpeg(
+                sourceUri = backUri,
+                applyExif = backApplyExif,
+                lockPortrait = backLockPortrait
+            ) ?: return@withContext null
 
-            File(fSet.processedPath).copyTo(frontTmp, overwrite = true)
-            File(bSet.processedPath).copyTo(backTmp, overwrite = true)
-            storage.deleteDocumentFiles(frontDocIdPlaceholder)
-
-            IdCardComposer.composeIdCardA4(frontTmp, backTmp, combinedTmp)
+            val composed = IdCardComposer.composeIdCardA4(frontTmp, backTmp, combinedTmp)
+            if (!composed) return@withContext null
 
             val now = System.currentTimeMillis()
             val docId = documentDao.insert(
@@ -290,10 +350,16 @@ class DocumentRepository(
                     isIdCard = true
                 )
             )
-            val files = storage.importFileToPageFiles(docId, combinedTmp)
+            createdDocId = docId
+
+            val files = storage.importFileToPageFiles(
+                docId = docId,
+                sourceFile = combinedTmp,
+                filterType = PageFilterType.ORIGINAL,
+                preserveSourceJpeg = true
+            )
             if (files == null) {
-                documentDao.deleteById(docId)
-                storage.deleteDocumentFiles(docId)
+                rollbackDocument(docId)
                 return@withContext null
             }
             pageDao.insertAll(
@@ -311,11 +377,13 @@ class DocumentRepository(
                 )
             )
             docId
+        } catch (t: Throwable) {
+            createdDocId?.let { rollbackDocument(it) }
+            throw t
         } finally {
-            frontTmp.delete()
-            backTmp.delete()
+            frontTmp?.delete()
+            backTmp?.delete()
             combinedTmp.delete()
-            storage.deleteDocumentFiles(-1L)
         }
     }
 
@@ -328,7 +396,6 @@ class DocumentRepository(
     ): Int = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext 0
         val now = System.currentTimeMillis()
-        var nextIndex = pageDao.getMaxPageIndex(docId) + 1
         val newPages = mutableListOf<PageEntity>()
         for (uri in uris) {
             val files = storage.importUriToPageFiles(
@@ -341,7 +408,7 @@ class DocumentRepository(
             if (files != null) {
                 newPages += PageEntity(
                     documentId = docId,
-                    pageIndex = nextIndex++,
+                    pageIndex = 0,
                     originalPath = files.originalPath,
                     processedPath = files.processedPath,
                     thumbPath = files.thumbPath,
@@ -352,74 +419,91 @@ class DocumentRepository(
             }
         }
         if (newPages.isNotEmpty()) {
-            pageDao.insertAll(newPages)
-            documentDao.touch(docId, now)
+            db.withTransaction {
+                pageDao.appendPages(docId, newPages)
+                documentDao.touch(docId, now)
+            }
         }
         newPages.size
     }
 
-    suspend fun rotatePage(pageId: Long, deltaDegrees: Int = 90) = withContext(Dispatchers.IO) {
-        val page = pageDao.getById(pageId) ?: return@withContext
-        val newRot = (page.rotationDegrees + deltaDegrees) % 360
+    suspend fun rotatePage(pageId: Long, deltaDegrees: Int = 90): Boolean = withContext(Dispatchers.IO) {
+        val page = pageDao.getById(pageId) ?: return@withContext false
+        val newRot = normalizeRotation(page.rotationDegrees, deltaDegrees)
         val filter = PageFilterType.fromString(page.filterType)
-        storage.rerenderProcessedPage(
+        val ok = storage.rerenderProcessedPage(
             originalPath = page.originalPath,
             processedPath = page.processedPath,
             thumbPath = page.thumbPath,
             filterType = filter,
             rotationDegrees = newRot
         )
+        if (!ok) return@withContext false
         val now = System.currentTimeMillis()
-        pageDao.update(page.copy(rotationDegrees = newRot, updatedAt = now))
-        documentDao.touch(page.documentId, now)
+        db.withTransaction {
+            pageDao.update(page.copy(rotationDegrees = newRot, updatedAt = now))
+            documentDao.touch(page.documentId, now)
+        }
+        true
     }
 
-    suspend fun applyFilter(pageId: Long, filterType: PageFilterType) = withContext(Dispatchers.IO) {
-        val page = pageDao.getById(pageId) ?: return@withContext
-        storage.rerenderProcessedPage(
+    suspend fun applyFilter(pageId: Long, filterType: PageFilterType): Boolean = withContext(Dispatchers.IO) {
+        val page = pageDao.getById(pageId) ?: return@withContext false
+        val ok = storage.rerenderProcessedPage(
             originalPath = page.originalPath,
             processedPath = page.processedPath,
             thumbPath = page.thumbPath,
             filterType = filterType,
             rotationDegrees = page.rotationDegrees
         )
+        if (!ok) return@withContext false
         val now = System.currentTimeMillis()
-        pageDao.update(page.copy(filterType = filterType.name, updatedAt = now))
-        documentDao.touch(page.documentId, now)
+        db.withTransaction {
+            pageDao.update(page.copy(filterType = filterType.name, updatedAt = now))
+            documentDao.touch(page.documentId, now)
+        }
+        true
     }
 
-    suspend fun applyManualCrop(pageId: Long, quad: NormalizedQuad) = withContext(Dispatchers.IO) {
-        val page = pageDao.getById(pageId) ?: return@withContext
-        storage.applyManualCrop(page, quad)
+    suspend fun applyManualCrop(pageId: Long, quad: NormalizedQuad): Boolean = withContext(Dispatchers.IO) {
+        val page = pageDao.getById(pageId) ?: return@withContext false
+        val ok = storage.applyManualCrop(page, quad)
+        if (!ok) return@withContext false
         val now = System.currentTimeMillis()
-        pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now))
-        documentDao.touch(page.documentId, now)
+        db.withTransaction {
+            pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now))
+            documentDao.touch(page.documentId, now)
+        }
+        true
     }
 
-    suspend fun redactPage(pageId: Long, regions: List<NormalizedRect>) = withContext(Dispatchers.IO) {
-        val page = pageDao.getById(pageId) ?: return@withContext
-        storage.applyRedactionsToPage(page, regions)
+    suspend fun redactPage(pageId: Long, regions: List<NormalizedRect>): Boolean = withContext(Dispatchers.IO) {
+        val page = pageDao.getById(pageId) ?: return@withContext false
+        val ok = storage.applyRedactionsToPage(page, regions)
+        if (!ok) return@withContext false
         val now = System.currentTimeMillis()
-        pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now))
-        documentDao.touch(page.documentId, now)
+        db.withTransaction {
+            pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now))
+            documentDao.touch(page.documentId, now)
+        }
+        true
     }
 
     suspend fun splitPageIntoTwo(
         pageId: Long,
         splitRatio: Float,
         rtlOrder: Boolean
-    ) = withContext(Dispatchers.IO) {
-        val page = pageDao.getById(pageId) ?: return@withContext
+    ): Boolean = withContext(Dispatchers.IO) {
+        val page = pageDao.getById(pageId) ?: return@withContext false
         val secondFiles = storage.splitPageIntoTwoFiles(
             docId = page.documentId,
             page = page,
             splitRatio = splitRatio,
             rtlOrder = rtlOrder
-        ) ?: return@withContext
+        ) ?: return@withContext false
 
         val now = System.currentTimeMillis()
-        pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now))
-        val secondPage = PageEntity(
+        val secondTemplate = PageEntity(
             documentId = page.documentId,
             pageIndex = page.pageIndex + 1,
             originalPath = secondFiles.originalPath,
@@ -429,8 +513,21 @@ class DocumentRepository(
             rotationDegrees = 0,
             updatedAt = now
         )
-        pageDao.insertPageAfter(page.documentId, page.pageIndex, secondPage)
-        documentDao.touch(page.documentId, now)
+        val inserted = db.withTransaction {
+            val replaced = pageDao.replaceAndInsertSplitPage(
+                originalPageId = page.id,
+                updatedAt = now,
+                secondPageTemplate = secondTemplate
+            )
+            if (replaced) {
+                documentDao.touch(page.documentId, now)
+            }
+            replaced
+        }
+        if (!inserted) {
+            storage.deletePageFiles(secondTemplate)
+        }
+        inserted
     }
 
     suspend fun extractPagesToNewDocument(
@@ -454,39 +551,62 @@ class DocumentRepository(
             )
         )
 
-        val newPages = orderedSelected.mapIndexed { idx, srcPage ->
-            val copied = storage.copyPageFilesToDoc(newDocId, srcPage)
-            PageEntity(
-                documentId = newDocId,
-                pageIndex = idx,
-                originalPath = copied.originalPath,
-                processedPath = copied.processedPath,
-                thumbPath = copied.thumbPath,
-                filterType = srcPage.filterType,
-                rotationDegrees = srcPage.rotationDegrees,
-                updatedAt = now
-            )
+        try {
+            val newPages = mutableListOf<PageEntity>()
+            for (srcPage in orderedSelected) {
+                val copied = storage.copyPageFilesToDoc(newDocId, srcPage) ?: continue
+                newPages += PageEntity(
+                    documentId = newDocId,
+                    pageIndex = newPages.size,
+                    originalPath = copied.originalPath,
+                    processedPath = copied.processedPath,
+                    thumbPath = copied.thumbPath,
+                    filterType = srcPage.filterType,
+                    rotationDegrees = srcPage.rotationDegrees,
+                    updatedAt = now
+                )
+            }
+            if (newPages.isEmpty()) {
+                rollbackDocument(newDocId)
+                return@withContext null
+            }
+            pageDao.insertAll(newPages)
+            newDocId
+        } catch (t: Throwable) {
+            rollbackDocument(newDocId)
+            throw t
         }
-        pageDao.insertAll(newPages)
-        newDocId
     }
 
     suspend fun swapPage(docId: Long, fromIndex: Int, toIndex: Int) = withContext(Dispatchers.IO) {
-        pageDao.swapPages(docId, fromIndex, toIndex)
-        documentDao.touch(docId, System.currentTimeMillis())
+        db.withTransaction {
+            pageDao.swapPages(docId, fromIndex, toIndex)
+            documentDao.touch(docId, System.currentTimeMillis())
+        }
     }
 
     suspend fun deletePage(docId: Long, pageId: Long): Boolean = withContext(Dispatchers.IO) {
-        val page = pageDao.getById(pageId) ?: return@withContext false
-        val remainingCount = pageDao.getPages(docId).size - 1
-        if (remainingCount <= 0) {
-            deleteDocument(docId)
-            return@withContext true
+        var deletedPage: PageEntity? = null
+        val docDeleted = db.withTransaction {
+            val page = pageDao.getById(pageId) ?: return@withTransaction false
+            if (page.documentId != docId) return@withTransaction false
+            val remainingCount = pageDao.getPages(docId).size - 1
+            if (remainingCount <= 0) {
+                documentDao.deleteById(docId)
+                true
+            } else {
+                deletedPage = page
+                pageDao.deleteAndCompact(docId, pageId)
+                documentDao.touch(docId, System.currentTimeMillis())
+                false
+            }
         }
-        pageDao.deleteAndCompact(docId, pageId)
-        storage.deletePageFiles(page)
-        documentDao.touch(docId, System.currentTimeMillis())
-        false
+        if (docDeleted) {
+            storage.deleteDocumentFiles(docId)
+        } else {
+            deletedPage?.let { storage.deletePageFiles(it) }
+        }
+        docDeleted
     }
 
     suspend fun renameDocument(docId: Long, newTitle: String) = withContext(Dispatchers.IO) {
@@ -508,5 +628,11 @@ class DocumentRepository(
 
     suspend fun clearTempCache() = storage.clearAllTempCache()
 
-    suspend fun cleanOrphanedTempFiles() = storage.cleanOrphanedTempFiles()
+    suspend fun cleanOrphanedTempFiles() = withContext(Dispatchers.IO) {
+        storage.cleanOrphanedTempFiles()
+        runCatching {
+            val validIds = documentDao.getAllDocumentIds().toSet()
+            storage.cleanOrphanedDocDirectories(validIds)
+        }
+    }
 }

@@ -23,7 +23,7 @@ enum class PageFilterType {
 object ImageFilterEngine {
 
     /**
-     * Applies rotation (in multiples of 90 degrees) and filter non-destructively onto a new Bitmap.
+     * Applies rotation (in multiples of 90 degrees) and filter in a single pass onto a new Bitmap.
      * Caller owns the returned Bitmap and is responsible for recycling it (and the input if different).
      */
     fun processBitmap(
@@ -32,44 +32,47 @@ object ImageFilterEngine {
         rotationDegrees: Int
     ): Bitmap {
         val normalizedRot = ((rotationDegrees % 360) + 360) % 360
-        val rotated = if (normalizedRot != 0) {
-            rotateBitmap(source, normalizedRot)
-        } else {
-            source
-        }
 
         if (filterType == PageFilterType.ORIGINAL) {
-            return if (rotated === source) {
-                source.copy(Bitmap.Config.ARGB_8888, false)
-            } else {
-                rotated
-            }
+            return rotateBitmap(source, normalizedRot)
         }
 
-        val out = try {
-            Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
-        } finally {
-            // If we created an intermediate rotated bitmap, wait until draw completes before recycling
-        }
-
+        val swapDims = normalizedRot == 90 || normalizedRot == 270
+        val outW = if (swapDims) source.height else source.width
+        val outH = if (swapDims) source.width else source.height
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(out)
+            val matrix = Matrix()
+            when (normalizedRot) {
+                90 -> {
+                    matrix.postRotate(90f)
+                    matrix.postTranslate(source.height.toFloat(), 0f)
+                }
+                180 -> {
+                    matrix.postRotate(180f)
+                    matrix.postTranslate(source.width.toFloat(), source.height.toFloat())
+                }
+                270 -> {
+                    matrix.postRotate(270f)
+                    matrix.postTranslate(0f, source.width.toFloat())
+                }
+            }
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             paint.colorFilter = ColorMatrixColorFilter(colorMatrixFor(filterType))
-            canvas.drawBitmap(rotated, 0f, 0f, paint)
-        } finally {
-            if (rotated !== source) {
-                rotated.recycle()
-            }
+            canvas.drawBitmap(source, matrix, paint)
+            return out
+        } catch (t: Throwable) {
+            out.recycle()
+            throw t
         }
-
-        return out
     }
 
     fun rotateBitmap(source: Bitmap, degrees: Int): Bitmap {
         val normalized = ((degrees % 360) + 360) % 360
         if (normalized == 0) {
             return source.copy(Bitmap.Config.ARGB_8888, false)
+                ?: throw IllegalStateException("Failed to copy bitmap")
         }
         val matrix = Matrix().apply { postRotate(normalized.toFloat()) }
         return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)

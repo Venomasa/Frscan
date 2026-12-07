@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -80,8 +81,40 @@ class ScanFileStorage(private val context: Context) {
         val tempFile = File(cameraTempDir, "crop_src_${UUID.randomUUID().toString().take(10)}.jpg")
         try {
             writeJpeg(decoded, tempFile, quality = 96)
-            val quad = AutoDocumentDetector.detectDocumentQuad(decoded) ?: NormalizedQuad()
+            val quad = runCatching { AutoDocumentDetector.detectDocumentQuad(decoded) }.getOrNull()
+                ?: NormalizedQuad()
             PreparedCropSource(tempFile = tempFile, detectedQuad = quad)
+        } catch (t: Throwable) {
+            tempFile.delete()
+            throw t
+        } finally {
+            decoded.recycle()
+        }
+    }
+
+    /**
+     * Decodes a URI respecting [applyExif] and [lockPortrait] into a temporary JPEG in [cameraTempDir].
+     * Used by ID Card composition to avoid polluting permanent scan storage.
+     */
+    suspend fun decodeUriToTempJpeg(
+        sourceUri: Uri,
+        applyExif: Boolean = true,
+        lockPortrait: Boolean = false
+    ): File? = withContext(Dispatchers.IO) {
+        val decoded = decodeUriSafely(
+            uri = sourceUri,
+            maxDimension = MAX_STORAGE_DIMENSION,
+            applyExif = applyExif,
+            lockPortrait = lockPortrait
+        ) ?: return@withContext null
+
+        val tempFile = File(cameraTempDir, "id_side_${UUID.randomUUID().toString().take(12)}.jpg")
+        try {
+            writeJpeg(decoded, tempFile, quality = 95)
+            tempFile
+        } catch (t: Throwable) {
+            tempFile.delete()
+            throw t
         } finally {
             decoded.recycle()
         }
@@ -110,7 +143,7 @@ class ScanFileStorage(private val context: Context) {
         try {
             writeJpeg(cropped, origFile, quality = 96)
             if (targetFilter == PageFilterType.ORIGINAL) {
-                origFile.copyTo(procFile, overwrite = true)
+                atomicCopyFile(origFile, procFile)
                 writeThumbnail(cropped, thumbFile)
             } else {
                 val enhanced = ImageFilterEngine.processBitmap(cropped, targetFilter, 0)
@@ -121,6 +154,11 @@ class ScanFileStorage(private val context: Context) {
                     enhanced.recycle()
                 }
             }
+        } catch (t: Throwable) {
+            origFile.delete()
+            procFile.delete()
+            thumbFile.delete()
+            throw t
         } finally {
             cropped.recycle()
         }
@@ -154,7 +192,12 @@ class ScanFileStorage(private val context: Context) {
         ) ?: return@withContext null
 
         val baseBitmap = if (autoEnhance) {
-            val quad = AutoDocumentDetector.detectDocumentQuad(decoded)
+            val quad = try {
+                AutoDocumentDetector.detectDocumentQuad(decoded)
+            } catch (t: Throwable) {
+                decoded.recycle()
+                throw t
+            }
             if (quad != null) {
                 try {
                     PerspectiveCropEngine.warpCrop(decoded, quad)
@@ -173,7 +216,7 @@ class ScanFileStorage(private val context: Context) {
         try {
             writeJpeg(baseBitmap, origFile, quality = 96)
             if (targetFilter == PageFilterType.ORIGINAL) {
-                origFile.copyTo(procFile, overwrite = true)
+                atomicCopyFile(origFile, procFile)
                 writeThumbnail(baseBitmap, thumbFile)
             } else {
                 val enhanced = ImageFilterEngine.processBitmap(baseBitmap, targetFilter, 0)
@@ -184,6 +227,11 @@ class ScanFileStorage(private val context: Context) {
                     enhanced.recycle()
                 }
             }
+        } catch (t: Throwable) {
+            origFile.delete()
+            procFile.delete()
+            thumbFile.delete()
+            throw t
         } finally {
             baseBitmap.recycle()
         }
@@ -202,32 +250,50 @@ class ScanFileStorage(private val context: Context) {
         filterType: PageFilterType = PageFilterType.ORIGINAL,
         preserveSourceJpeg: Boolean = false
     ): PageFileSet? = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists()) return@withContext null
         val dir = docDir(docId)
         val token = UUID.randomUUID().toString().take(12)
         val origFile = File(dir, "orig_$token.jpg")
         val procFile = File(dir, "proc_$token.jpg")
         val thumbFile = File(dir, "thumb_$token.jpg")
 
-        if (preserveSourceJpeg && sourceFile.exists()) {
-            sourceFile.copyTo(origFile, overwrite = true)
-            sourceFile.copyTo(procFile, overwrite = true)
-            val thumbSource = decodeFileSafely(sourceFile, maxDimension = 420)
-                ?: return@withContext null
-            try {
-                writeThumbnail(thumbSource, thumbFile)
-            } finally {
-                thumbSource.recycle()
+        try {
+            if (preserveSourceJpeg && filterType == PageFilterType.ORIGINAL) {
+                val thumbSource = decodeFileSafely(sourceFile, maxDimension = 420)
+                    ?: return@withContext null
+                try {
+                    atomicCopyFile(sourceFile, origFile)
+                    atomicCopyFile(sourceFile, procFile)
+                    writeThumbnail(thumbSource, thumbFile)
+                } finally {
+                    thumbSource.recycle()
+                }
+            } else {
+                val decoded = decodeFileSafely(sourceFile, maxDimension = MAX_STORAGE_DIMENSION)
+                    ?: return@withContext null
+                try {
+                    writeJpeg(decoded, origFile, quality = 96)
+                    if (filterType == PageFilterType.ORIGINAL) {
+                        atomicCopyFile(origFile, procFile)
+                        writeThumbnail(decoded, thumbFile)
+                    } else {
+                        val filtered = ImageFilterEngine.processBitmap(decoded, filterType, 0)
+                        try {
+                            writeJpeg(filtered, procFile, quality = 95)
+                            writeThumbnail(filtered, thumbFile)
+                        } finally {
+                            filtered.recycle()
+                        }
+                    }
+                } finally {
+                    decoded.recycle()
+                }
             }
-        } else {
-            val decoded = decodeFileSafely(sourceFile, maxDimension = MAX_STORAGE_DIMENSION)
-                ?: return@withContext null
-            try {
-                writeJpeg(decoded, origFile, quality = 96)
-                origFile.copyTo(procFile, overwrite = true)
-                writeThumbnail(decoded, thumbFile)
-            } finally {
-                decoded.recycle()
-            }
+        } catch (t: Throwable) {
+            origFile.delete()
+            procFile.delete()
+            thumbFile.delete()
+            throw t
         }
 
         PageFileSet(
@@ -238,16 +304,39 @@ class ScanFileStorage(private val context: Context) {
         )
     }
 
-    suspend fun copyPageFilesToDoc(docId: Long, sourcePage: PageEntity): PageFileSet = withContext(Dispatchers.IO) {
+    suspend fun copyPageFilesToDoc(docId: Long, sourcePage: PageEntity): PageFileSet? = withContext(Dispatchers.IO) {
+        val srcOrig = File(sourcePage.originalPath)
+        val srcProc = File(sourcePage.processedPath)
+        val srcThumb = File(sourcePage.thumbPath)
+        if (!srcOrig.exists() || !srcProc.exists()) return@withContext null
+
         val dir = docDir(docId)
         val token = UUID.randomUUID().toString().take(12)
         val origFile = File(dir, "orig_$token.jpg")
         val procFile = File(dir, "proc_$token.jpg")
         val thumbFile = File(dir, "thumb_$token.jpg")
 
-        File(sourcePage.originalPath).copyTo(origFile, overwrite = true)
-        File(sourcePage.processedPath).copyTo(procFile, overwrite = true)
-        File(sourcePage.thumbPath).copyTo(thumbFile, overwrite = true)
+        try {
+            atomicCopyFile(srcOrig, origFile)
+            atomicCopyFile(srcProc, procFile)
+            if (srcThumb.exists()) {
+                atomicCopyFile(srcThumb, thumbFile)
+            } else {
+                val fallback = decodeFileSafely(procFile, maxDimension = 420)
+                if (fallback != null) {
+                    try {
+                        writeThumbnail(fallback, thumbFile)
+                    } finally {
+                        fallback.recycle()
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            origFile.delete()
+            procFile.delete()
+            thumbFile.delete()
+            throw t
+        }
 
         PageFileSet(
             originalPath = origFile.absolutePath,
@@ -263,9 +352,10 @@ class ScanFileStorage(private val context: Context) {
         thumbPath: String,
         filterType: PageFilterType,
         rotationDegrees: Int
-    ) = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.IO) {
         val origFile = File(originalPath)
-        val source = decodeFileSafely(origFile, maxDimension = MAX_STORAGE_DIMENSION) ?: return@withContext
+        val source = decodeFileSafely(origFile, maxDimension = MAX_STORAGE_DIMENSION)
+            ?: return@withContext false
         val processed = try {
             ImageFilterEngine.processBitmap(source, filterType, rotationDegrees)
         } finally {
@@ -275,6 +365,7 @@ class ScanFileStorage(private val context: Context) {
         try {
             writeJpeg(processed, File(processedPath), quality = 95)
             writeThumbnail(processed, File(thumbPath))
+            true
         } finally {
             processed.recycle()
         }
@@ -283,9 +374,10 @@ class ScanFileStorage(private val context: Context) {
     suspend fun applyManualCrop(
         page: PageEntity,
         quad: NormalizedQuad
-    ) = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.IO) {
         val origFile = File(page.originalPath)
-        val source = decodeFileSafely(origFile, maxDimension = MAX_STORAGE_DIMENSION) ?: return@withContext
+        val source = decodeFileSafely(origFile, maxDimension = MAX_STORAGE_DIMENSION)
+            ?: return@withContext false
 
         val oriented = try {
             if (page.rotationDegrees % 360 != 0) {
@@ -318,6 +410,7 @@ class ScanFileStorage(private val context: Context) {
             } finally {
                 filtered.recycle()
             }
+            true
         } finally {
             cropped.recycle()
         }
@@ -326,9 +419,10 @@ class ScanFileStorage(private val context: Context) {
     suspend fun applyRedactionsToPage(
         page: PageEntity,
         regions: List<NormalizedRect>
-    ) = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.IO) {
         val origFile = File(page.originalPath)
-        val source = decodeFileSafely(origFile, maxDimension = MAX_STORAGE_DIMENSION) ?: return@withContext
+        val source = decodeFileSafely(origFile, maxDimension = MAX_STORAGE_DIMENSION)
+            ?: return@withContext false
 
         val oriented = try {
             if (page.rotationDegrees % 360 != 0) {
@@ -361,14 +455,21 @@ class ScanFileStorage(private val context: Context) {
             } finally {
                 filtered.recycle()
             }
+            // Clear cached export artifacts so pre-redaction exports cannot linger
+            exportsCacheDir.listFiles()?.forEach { file ->
+                if (!file.name.endsWith(".apk", ignoreCase = true)) {
+                    file.deleteRecursively()
+                }
+            }
+            true
         } finally {
             redacted.recycle()
         }
     }
 
     /**
-     * Splits [page] vertically into two pages. Overwrites [page]'s files with the first half,
-     * and creates a brand-new [PageFileSet] in [docId]'s directory for the second half.
+     * Splits [page] vertically into two pages. Writes the second half completely before atomically
+     * replacing [page]'s files with the first half so a mid-operation failure never loses page 2.
      */
     suspend fun splitPageIntoTwoFiles(
         docId: Long,
@@ -398,25 +499,14 @@ class ScanFileStorage(private val context: Context) {
         }
 
         val filter = PageFilterType.fromString(page.filterType)
+        val dir = docDir(docId)
+        val token = UUID.randomUUID().toString().take(12)
+        val secondOrig = File(dir, "orig_$token.jpg")
+        val secondProc = File(dir, "proc_$token.jpg")
+        val secondThumb = File(dir, "thumb_$token.jpg")
 
         try {
-            // 1. Overwrite existing page with first half
-            writeJpeg(firstBmp, origFile, quality = 96)
-            val firstProcessed = ImageFilterEngine.processBitmap(firstBmp, filter, 0)
-            try {
-                writeJpeg(firstProcessed, File(page.processedPath), quality = 95)
-                writeThumbnail(firstProcessed, File(page.thumbPath))
-            } finally {
-                firstProcessed.recycle()
-            }
-
-            // 2. Write new page files for second half
-            val dir = docDir(docId)
-            val token = UUID.randomUUID().toString().take(12)
-            val secondOrig = File(dir, "orig_$token.jpg")
-            val secondProc = File(dir, "proc_$token.jpg")
-            val secondThumb = File(dir, "thumb_$token.jpg")
-
+            // 1. Write new page files for second half FIRST so original stays intact if this fails
             writeJpeg(secondBmp, secondOrig, quality = 96)
             val secondProcessed = ImageFilterEngine.processBitmap(secondBmp, filter, 0)
             try {
@@ -426,12 +516,27 @@ class ScanFileStorage(private val context: Context) {
                 secondProcessed.recycle()
             }
 
+            // 2. Atomically replace existing page with first half
+            writeJpeg(firstBmp, origFile, quality = 96)
+            val firstProcessed = ImageFilterEngine.processBitmap(firstBmp, filter, 0)
+            try {
+                writeJpeg(firstProcessed, File(page.processedPath), quality = 95)
+                writeThumbnail(firstProcessed, File(page.thumbPath))
+            } finally {
+                firstProcessed.recycle()
+            }
+
             PageFileSet(
                 originalPath = secondOrig.absolutePath,
                 processedPath = secondProc.absolutePath,
                 thumbPath = secondThumb.absolutePath,
                 appliedFilter = filter
             )
+        } catch (t: Throwable) {
+            secondOrig.delete()
+            secondProc.delete()
+            secondThumb.delete()
+            throw t
         } finally {
             firstBmp.recycle()
             secondBmp.recycle()
@@ -449,7 +554,7 @@ class ScanFileStorage(private val context: Context) {
     }
 
     fun createCameraTempFile(): File {
-        return File(cameraTempDir, "cam_${System.currentTimeMillis()}.jpg")
+        return File(cameraTempDir, "cam_${UUID.randomUUID().toString().take(12)}.jpg")
     }
 
     suspend fun cleanOrphanedTempFiles(olderThanMs: Long = 12L * 60L * 60L * 1000L) = withContext(Dispatchers.IO) {
@@ -458,6 +563,17 @@ class ScanFileStorage(private val context: Context) {
             dir.listFiles()?.forEach { file ->
                 if (now - file.lastModified() > olderThanMs) {
                     file.deleteRecursively()
+                }
+            }
+        }
+    }
+
+    suspend fun cleanOrphanedDocDirectories(validDocIds: Set<Long>) = withContext(Dispatchers.IO) {
+        scansRoot.listFiles()?.forEach { entry ->
+            if (entry.isDirectory && entry.name.startsWith("doc_")) {
+                val id = entry.name.removePrefix("doc_").toLongOrNull()
+                if (id == null || id <= 0L || id !in validDocIds) {
+                    entry.deleteRecursively()
                 }
             }
         }
@@ -489,45 +605,48 @@ class ScanFileStorage(private val context: Context) {
         lockPortrait: Boolean = false
     ): Bitmap? {
         val resolver = context.contentResolver
+        val stagedFile = File(cameraTempDir, "uri_${UUID.randomUUID().toString().take(12)}.tmp")
+        return try {
+            val copied = runCatching {
+                resolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(stagedFile).use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                    }
+                    true
+                } ?: false
+            }.getOrDefault(false)
+            if (!copied || !stagedFile.exists() || stagedFile.length() == 0L) {
+                return null
+            }
+            decodeFileSafely(
+                file = stagedFile,
+                maxDimension = maxDimension,
+                applyExif = applyExif,
+                lockPortrait = lockPortrait
+            )
+        } finally {
+            stagedFile.delete()
+        }
+    }
 
+    private fun decodeFileSafely(
+        file: File,
+        maxDimension: Int,
+        applyExif: Boolean = true,
+        lockPortrait: Boolean = false
+    ): Bitmap? {
+        if (!file.exists()) return null
         val rawOrientation = if (applyExif) {
-            resolver.openInputStream(uri)?.use { stream ->
-                runCatching {
-                    ExifInterface(stream).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION,
-                        ExifInterface.ORIENTATION_NORMAL
-                    )
-                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-            } ?: ExifInterface.ORIENTATION_NORMAL
+            runCatching {
+                ExifInterface(file.absolutePath).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
         } else {
             ExifInterface.ORIENTATION_NORMAL
         }
         val orientation = normalizePortraitExif(rawOrientation, lockPortrait)
-
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        val sampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val raw = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-            ?: return null
-
-        val exifRotated = applyExifOrientation(raw, orientation)
-        return scaleDownIfNeeded(exifRotated, maxDimension)
-    }
-
-    private fun decodeFileSafely(file: File, maxDimension: Int): Bitmap? {
-        if (!file.exists()) return null
-        val orientation = runCatching {
-            ExifInterface(file.absolutePath).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL
-            )
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -539,15 +658,14 @@ class ScanFileStorage(private val context: Context) {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val raw = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
-        val exifRotated = applyExifOrientation(raw, orientation)
-        return scaleDownIfNeeded(exifRotated, maxDimension)
+        return applyExifAndScale(raw, orientation, maxDimension)
     }
 
     private fun computeSampleSize(width: Int, height: Int, maxDim: Int): Int {
         var sample = 1
         var w = width
         var h = height
-        while (w > maxDim * 2 || h > maxDim * 2) {
+        while (w / 2 >= maxDim || h / 2 >= maxDim || w.toLong() * h.toLong() > 20_000_000L) {
             w /= 2
             h /= 2
             sample *= 2
@@ -555,38 +673,42 @@ class ScanFileStorage(private val context: Context) {
         return sample
     }
 
-    private fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {
+    private fun applyExifAndScale(bitmap: Bitmap, orientation: Int, maxDim: Int): Bitmap {
         val currentMax = max(bitmap.width, bitmap.height)
-        if (currentMax <= maxDim) return bitmap
-        val ratio = maxDim.toFloat() / currentMax.toFloat()
-        val newW = (bitmap.width * ratio).roundToInt().coerceAtLeast(1)
-        val newH = (bitmap.height * ratio).roundToInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(bitmap, newW, newH, true)
-        if (scaled !== bitmap) bitmap.recycle()
-        return scaled
-    }
+        val needsScale = currentMax > maxDim
+        val needsExif = orientation != ExifInterface.ORIENTATION_NORMAL &&
+            orientation != ExifInterface.ORIENTATION_UNDEFINED
+        if (!needsScale && !needsExif) return bitmap
 
-    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
         val matrix = Matrix()
         when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
             ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
             ExifInterface.ORIENTATION_TRANSPOSE -> {
                 matrix.postRotate(90f)
-                matrix.preScale(-1f, 1f)
+                matrix.postScale(-1f, 1f)
             }
             ExifInterface.ORIENTATION_TRANSVERSE -> {
                 matrix.postRotate(270f)
-                matrix.preScale(-1f, 1f)
+                matrix.postScale(-1f, 1f)
             }
-            else -> return bitmap
         }
-        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        if (rotated !== bitmap) bitmap.recycle()
-        return rotated
+        if (needsScale) {
+            val ratio = maxDim.toFloat() / currentMax.toFloat()
+            matrix.postScale(ratio, ratio)
+        }
+
+        return try {
+            val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (transformed !== bitmap) bitmap.recycle()
+            transformed
+        } catch (t: Throwable) {
+            bitmap.recycle()
+            throw t
+        }
     }
 
     private fun writeThumbnail(source: Bitmap, outFile: File) {
@@ -609,8 +731,39 @@ class ScanFileStorage(private val context: Context) {
 
     private fun writeJpeg(bitmap: Bitmap, file: File, quality: Int) {
         file.parentFile?.mkdirs()
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        val tmpFile = File(file.parentFile, ".${file.name}.${UUID.randomUUID().toString().take(6)}.tmp")
+        try {
+            FileOutputStream(tmpFile).use { out ->
+                val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                if (!ok) throw IOException("Failed to encode JPEG to ${file.name}")
+                out.flush()
+            }
+            replaceAtomically(tmpFile, file)
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            throw t
         }
+    }
+
+    private fun atomicCopyFile(src: File, dst: File) {
+        dst.parentFile?.mkdirs()
+        val tmpFile = File(dst.parentFile, ".${dst.name}.${UUID.randomUUID().toString().take(6)}.tmp")
+        try {
+            src.copyTo(tmpFile, overwrite = true)
+            replaceAtomically(tmpFile, dst)
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            throw t
+        }
+    }
+
+    private fun replaceAtomically(tmpFile: File, targetFile: File) {
+        if (tmpFile.renameTo(targetFile)) return
+        if (targetFile.exists()) {
+            targetFile.delete()
+            if (tmpFile.renameTo(targetFile)) return
+        }
+        tmpFile.copyTo(targetFile, overwrite = true)
+        tmpFile.delete()
     }
 }

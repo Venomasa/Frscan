@@ -1,11 +1,15 @@
 package com.frscan.app
 
 import androidx.exifinterface.media.ExifInterface
+import com.frscan.app.data.repository.DocumentRepository
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.engine.AutoDocumentDetector
+import com.frscan.app.engine.BookSplitEngine
 import com.frscan.app.engine.IdCardComposer
+import com.frscan.app.engine.IdCardRect
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.PdfExportEngine
+import com.frscan.app.engine.PerspectiveCropEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -108,5 +112,43 @@ class EngineLogicTest {
             ExifInterface.ORIENTATION_ROTATE_270,
             ScanFileStorage.normalizePortraitExif(ExifInterface.ORIENTATION_ROTATE_270, lockPortrait = false)
         )
+    }
+
+    @Test
+    fun perspectiveCrop_rejectsFlippedOrConcaveQuadsAndPreservesAspectOnClamp() {
+        val valid = NormalizedQuad(0.1f, 0.1f, 0.9f, 0.1f, 0.9f, 0.9f, 0.1f, 0.9f)
+        assertTrue(PerspectiveCropEngine.isValidClockwiseConvexQuad(valid))
+
+        // Horizontally mirrored quad (topLeft > topRight) must be rejected
+        val mirrored = NormalizedQuad(0.9f, 0.1f, 0.1f, 0.1f, 0.1f, 0.9f, 0.9f, 0.9f)
+        assertFalse(PerspectiveCropEngine.isValidClockwiseConvexQuad(mirrored))
+
+        // Proportional clamp preserves 4:3 aspect ratio instead of squishing to 3200x2700
+        val (w, h) = PerspectiveCropEngine.computeOutputDimensions(3600f, 2700f, maxDim = 3200)
+        assertEquals(3200, w)
+        assertEquals(2400, h)
+    }
+
+    @Test
+    fun idCardComposer_fitCenterPreservesAspectRatioWithoutStretching() {
+        val target = IdCardRect(left = 100, top = 200, right = 1100, bottom = 830) // 1000 x 630
+        val squareFit = IdCardComposer.computeFitCenterRect(srcW = 1000, srcH = 1000, target = target)
+        assertEquals(630, squareFit.width)
+        assertEquals(630, squareFit.height)
+        assertEquals(200, squareFit.top)
+        assertEquals(100 + (1000 - 630) / 2, squareFit.left)
+    }
+
+    @Test
+    fun bookSplitAndRepositoryHelpers_handleNanSqlWildcardsAndNegativeRotation() {
+        val (first, second) = BookSplitEngine.computeSplitRects(1000, 800, splitRatio = Float.NaN, rtlOrder = true)
+        assertEquals(500, first.width)
+        assertEquals(500, second.width)
+
+        assertEquals("100\\%\\_doc\\\\test", DocumentRepository.escapeSqlLikeQuery("  100%_doc\\test  "))
+        assertEquals("", DocumentRepository.escapeSqlLikeQuery("   "))
+
+        assertEquals(270, DocumentRepository.normalizeRotation(0, -90))
+        assertEquals(0, DocumentRepository.normalizeRotation(270, 90))
     }
 }

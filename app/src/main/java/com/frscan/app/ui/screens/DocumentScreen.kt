@@ -516,6 +516,7 @@ fun DocumentScreen(
                                 items(filterOptions) { (filter, labelRes) ->
                                     FilterChip(
                                         selected = activeFilter == filter,
+                                        enabled = !isProcessing,
                                         onClick = { viewModel.applyFilter(currentPage.id, filter) },
                                         label = { Text(stringResource(labelRes)) }
                                     )
@@ -523,14 +524,14 @@ fun DocumentScreen(
                             }
                         }
 
-                        if (pages.size > 1) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = if (pages.size > 1) Arrangement.SpaceBetween else Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (pages.size > 1) {
                                 TextButton(
                                     enabled = pagerState.currentPage > 0 && !isProcessing,
                                     onClick = {
@@ -544,19 +545,24 @@ fun DocumentScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text(stringResource(R.string.move_left))
                                 }
-                                TextButton(
-                                    enabled = !isProcessing,
-                                    onClick = { deletePageTarget = currentPage }
-                                ) {
-                                    Icon(
-                                        Icons.Default.DeleteOutline,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(stringResource(R.string.delete_page), color = MaterialTheme.colorScheme.error)
-                                }
+                            }
+                            TextButton(
+                                enabled = !isProcessing,
+                                onClick = { deletePageTarget = currentPage }
+                            ) {
+                                Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(if (pages.size > 1) R.string.delete_page else R.string.delete),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            if (pages.size > 1) {
                                 TextButton(
                                     enabled = pagerState.currentPage < pages.lastIndex && !isProcessing,
                                     onClick = {
@@ -781,7 +787,14 @@ fun DocumentScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f)),
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {

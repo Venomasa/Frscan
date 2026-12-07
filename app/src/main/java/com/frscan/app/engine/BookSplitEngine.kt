@@ -18,7 +18,8 @@ object BookSplitEngine {
         rtlOrder: Boolean = true
     ): Pair<IdCardRect, IdCardRect> {
         require(width >= 10 && height >= 10) { "Bitmap too small to split" }
-        val ratio = splitRatio.coerceIn(0.2f, 0.8f)
+        val safeRatio = if (splitRatio.isFinite()) splitRatio else 0.5f
+        val ratio = safeRatio.coerceIn(0.2f, 0.8f)
         val splitX = (width * ratio).roundToInt().coerceIn(1, width - 1)
 
         val leftRect = IdCardRect(left = 0, top = 0, right = splitX, bottom = height)

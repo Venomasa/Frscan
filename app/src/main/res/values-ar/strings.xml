@@ -24,6 +24,14 @@
     <string name="no_search_results">لا توجد مستندات مطابقة</string>
     <string name="pages_count_one">صفحة واحدة</string>
     <string name="pages_count_many">%d صفحات</string>
+    <plurals name="pages_count">
+        <item quantity="zero">لا توجد صفحات</item>
+        <item quantity="one">صفحة واحدة</item>
+        <item quantity="two">صفحتان</item>
+        <item quantity="few">%d صفحات</item>
+        <item quantity="many">%d صفحة</item>
+        <item quantity="other">%d صفحة</item>
+    </plurals>
     <string name="default_scan_title">مستند %s</string>
     <string name="default_id_card_title">بطاقة %s</string>
 
@@ -74,12 +82,12 @@
     <string name="scan_failed">تعذر قراءة الصورة المختارة.</string>
 
     <!-- ID Card Mode -->
-    <string name="id_card_sheet_title">وضع البطاقة (وش وضهر)</string>
+    <string name="id_card_sheet_title">وضع البطاقة (الوجهان)</string>
     <string name="id_card_sheet_subtitle">يجمع الوجه الأمامي والخلفي في صفحة A4 واحدة جاهزة للطباعة أو الإرسال.</string>
-    <string name="id_front_label">١. الوجه الأمامي</string>
-    <string name="id_back_label">٢. الوجه الخلفي</string>
-    <string name="scan_front">تصوير الوجه</string>
-    <string name="scan_back">تصوير الضهر</string>
+    <string name="id_front_label">1. الوجه الأمامي</string>
+    <string name="id_back_label">2. الوجه الخلفي</string>
+    <string name="scan_front">تصوير الوجه الأمامي</string>
+    <string name="scan_back">تصوير الوجه الخلفي</string>
     <string name="retake">إعادة</string>
     <string name="combine_to_a4">دمج في صفحة A4</string>
 
@@ -104,7 +112,7 @@
     <string name="preset_custom">حجم مخصص</string>
     <string name="custom_kb_hint">الحجم بالكيلوبايت (مثال: 750)</string>
     <string name="protective_watermark">علامة حماية مائية</string>
-    <string name="protective_watermark_desc">تكرار نص خفيف ومايل على الصفحة لحماية البطاقات والمستندات</string>
+    <string name="protective_watermark_desc">تكرار نص مائل خفيف على الصفحة لحماية البطاقات والمستندات</string>
     <string name="watermark_text_label">نص العلامة المائية</string>
     <string name="watermark_preset_bank">نسخة للتقديم في البنك فقط</string>
     <string name="watermark_preset_verify">نسخة للمراجعة فقط</string>
@@ -113,8 +121,9 @@
     <string name="save_to_downloads">حفظ في التنزيلات</string>
     <string name="exporting">جارٍ تجهيز الملف…</string>
     <string name="saved_to_downloads">تم حفظ %1$s (%2$s) في Downloads/Frscan</string>
+    <string name="saved_multiple_to_downloads">تم حفظ %1$d ملفات (%2$s) في Downloads/Frscan</string>
     <string name="export_ready_size">الحجم النهائي: %s</string>
-    <string name="target_exceeded_warning">الحجم الفعلي %s — ده أصغر حجم يفضل معاه الكلام مقروء لعدد الصفحات ده.</string>
+    <string name="target_exceeded_warning">الحجم الفعلي %s — هذا أصغر حجم يحافظ على وضوح النص لهذا العدد من الصفحات.</string>
     <string name="export_failed">تعذر التصدير. حاول مرة أخرى.</string>
 
     <!-- Settings -->
@@ -134,7 +143,7 @@
     <string name="scanner_mode_label">وضع تصوير المستند</string>
     <string name="scanner_mode_smart">الماسح الذكي (ML Kit)</string>
     <string name="scanner_mode_direct">كاميرا مباشرة (بدون قلب تلقائي)</string>
-    <string name="scanner_mode_desc">اختر الكاميرا المباشرة لو الماسح الذكي بيقلب الصفحات 180° — تحفظ اتجاهك الأصلي وتقص الورقة وتظبطها تلقائياً.</string>
+    <string name="scanner_mode_desc">اختر الكاميرا المباشرة إذا كان الماسح الذكي يقلب الصفحات 180° — تحفظ الاتجاه الأصلي وتقص الصفحة وتضبطها تلقائياً.</string>
     <string name="storage_section">التخزين</string>
     <string name="documents_storage">المستندات: %s</string>
     <string name="temp_cache_storage">الملفات المؤقتة: %s</string>
@@ -154,6 +163,7 @@
     <string name="import_photos_gallery">صور من المعرض</string>
     <string name="import_pdf_file">استيراد ملف PDF</string>
     <string name="pdf_import_failed">تعذر قراءة ملف الـ PDF (ربما يكون محمياً بكلمة سر).</string>
+    <string name="pdf_import_truncated">تم استيراد أول %1$d صفحة من أصل %2$d (الحد الأقصى 50 صفحة).</string>
     <string name="merge_with">دمج مع مستند…</string>
     <string name="merge_documents_title">دمج المستندات</string>
     <string name="merge_select_hint">اختر مستنداً أو أكثر لدمجه بعد \"%s\":</string>

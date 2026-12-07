@@ -1,5 +1,6 @@
 package com.frscan.app.engine
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -17,6 +18,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -82,11 +84,13 @@ class PdfExportEngine(
          */
         fun sanitizeFileName(raw: String, fallback: String = "Frscan_Document"): String {
             val cleaned = raw.trim()
+                .replace(Regex("[\\u0000-\\u001F]"), "")
                 .replace(Regex("[\\\\/:*?\"<>|]"), "_")
                 .replace(Regex("_+"), "_")
                 .replace(Regex("\\s+"), " ")
                 .trim('_', '.', ' ')
                 .take(64)
+                .trim('_', '.', ' ')
             return cleaned.ifBlank { fallback }
         }
 
@@ -133,7 +137,9 @@ class PdfExportEngine(
         if (options.format == ExportFormat.JPG) {
             val jpgFiles = mutableListOf<File>()
             var totalBytes = 0L
-            val perPageBudget = targetKb?.let { computePerPageBudgetBytes(it, pages.size) }
+            val perPageBudget = targetKb?.let { kb ->
+                max(40L * 1024L, kb.toLong() * 1024L) / max(1, pages.size)
+            }
 
             pages.forEachIndexed { idx, page ->
                 val outFile = if (pages.size == 1) {
@@ -240,36 +246,37 @@ class PdfExportEngine(
         step: CompressionStep,
         options: ExportOptions
     ): PdfJpegPage {
-        val decoded = decodeSampled(file, step.maxDim)
+        val needsWatermark = options.watermarkEnabled && options.watermarkText.isNotBlank()
+        val decoded = decodeSampled(file, step.maxDim, mutable = needsWatermark)
             ?: throw IllegalStateException("Missing page image: ${file.name}")
 
-        val scaled = scaleDownIfNeeded(decoded, step.maxDim)
-        val finalBitmap = if (options.watermarkEnabled && options.watermarkText.isNotBlank()) {
-            val mutable = if (scaled.isMutable) scaled else {
-                val copy = scaled.copy(Bitmap.Config.ARGB_8888, true)
-                scaled.recycle()
-                copy
-            }
-            WatermarkRenderer.applyWatermarkInPlace(
-                bitmap = mutable,
-                text = options.watermarkText,
-                opacityFraction = options.watermarkOpacity
-            )
-            mutable
-        } else {
-            scaled
-        }
-
+        var current: Bitmap = decoded
         try {
+            current = scaleDownIfNeeded(current, step.maxDim)
+            if (needsWatermark) {
+                if (!current.isMutable) {
+                    val copy = current.copy(Bitmap.Config.ARGB_8888, true)
+                        ?: throw IllegalStateException("Failed to allocate mutable bitmap")
+                    current.recycle()
+                    current = copy
+                }
+                WatermarkRenderer.applyWatermarkInPlace(
+                    bitmap = current,
+                    text = options.watermarkText,
+                    opacityFraction = options.watermarkOpacity
+                )
+            }
+
             val baos = ByteArrayOutputStream(64 * 1024)
-            finalBitmap.compress(Bitmap.CompressFormat.JPEG, step.jpegQuality, baos)
+            val compressed = current.compress(Bitmap.CompressFormat.JPEG, step.jpegQuality, baos)
+            if (!compressed) throw IOException("Failed to encode page ${file.name}")
             return PdfJpegPage(
                 jpegBytes = baos.toByteArray(),
-                pixelWidth = finalBitmap.width,
-                pixelHeight = finalBitmap.height
+                pixelWidth = current.width,
+                pixelHeight = current.height
             )
         } finally {
-            finalBitmap.recycle()
+            if (!current.isRecycled) current.recycle()
         }
     }
 
@@ -290,8 +297,17 @@ class PdfExportEngine(
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
             }
         }
+        if (uris.isNotEmpty()) {
+            val clip = ClipData.newUri(context.contentResolver, chooserTitle, uris.first())
+            for (i in 1 until uris.size) {
+                clip.addItem(ClipData.Item(uris[i]))
+            }
+            baseIntent.clipData = clip
+        }
         baseIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        return Intent.createChooser(baseIntent, chooserTitle)
+        return Intent.createChooser(baseIntent, chooserTitle).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
     }
 
     suspend fun saveToDownloads(result: ExportResult): List<String> = withContext(Dispatchers.IO) {
@@ -307,13 +323,21 @@ class PdfExportEngine(
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: continue
-                resolver.openOutputStream(uri)?.use { out ->
-                    file.inputStream().use { it.copyTo(out) }
+                try {
+                    val outStream = resolver.openOutputStream(uri)
+                        ?: throw IOException("Unable to open MediaStore output stream")
+                    outStream.use { out ->
+                        file.inputStream().use { it.copyTo(out) }
+                        out.flush()
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    savedNames += file.name
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw t
                 }
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                savedNames += file.name
             } else {
                 @Suppress("DEPRECATION")
                 val downloadsDir = File(
@@ -342,7 +366,7 @@ class PdfExportEngine(
         return candidate
     }
 
-    private fun decodeSampled(file: File, maxDim: Int): Bitmap? {
+    private fun decodeSampled(file: File, maxDim: Int, mutable: Boolean = false): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -359,6 +383,7 @@ class PdfExportEngine(
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
+            inMutable = mutable
         }
         return BitmapFactory.decodeFile(file.absolutePath, opts)
     }
