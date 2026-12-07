@@ -64,6 +64,7 @@ class ScanFileStorage(private val context: Context) {
     private val scansRoot: File get() = File(context.filesDir, "scans").apply { mkdirs() }
     val exportsCacheDir: File get() = File(context.cacheDir, "exports").apply { mkdirs() }
     val cameraTempDir: File get() = File(context.cacheDir, "camera_tmp").apply { mkdirs() }
+    private val coilCacheDir: File get() = File(context.cacheDir, "image_cache")
 
     private fun docDir(docId: Long): File = File(scansRoot, "doc_$docId").apply { mkdirs() }
 
@@ -580,14 +581,18 @@ class ScanFileStorage(private val context: Context) {
     }
 
     suspend fun clearAllTempCache() = withContext(Dispatchers.IO) {
-        listOf(exportsCacheDir, cameraTempDir).forEach { dir ->
-            dir.listFiles()?.forEach { it.deleteRecursively() }
+        listOf(exportsCacheDir, cameraTempDir, coilCacheDir).forEach { dir ->
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { it.deleteRecursively() }
+            }
         }
     }
 
     suspend fun calculateStorageStats(): StorageStats = withContext(Dispatchers.IO) {
         val docsBytes = directorySize(scansRoot)
-        val cacheBytes = directorySize(exportsCacheDir) + directorySize(cameraTempDir)
+        val cacheBytes = directorySize(exportsCacheDir) +
+            directorySize(cameraTempDir) +
+            directorySize(coilCacheDir)
         StorageStats(documentsBytes = docsBytes, cacheBytes = cacheBytes)
     }
 

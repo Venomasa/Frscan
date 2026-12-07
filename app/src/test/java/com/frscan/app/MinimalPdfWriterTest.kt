@@ -81,4 +81,53 @@ class MinimalPdfWriterTest {
         // Width = 595.28, Height = 595.28 * 2 = 1190.56
         assertTrue(pdfText.contains("/MediaBox [0 0 595.28 1190.56]"))
     }
+
+    @Test
+    fun writeStreamingPdf_preservesArabicTitleAsUtf16BeAndDetectsJpegColorSpaces() {
+        // Minimal valid JPEG with SOF0 (1-component grayscale, 800x600)
+        val grayJpeg = byteArrayOf(
+            0xFF.toByte(), 0xD8.toByte(),
+            0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, // SOF0, length 11
+            0x08, // 8-bit precision
+            0x02, 0x58, // height = 600
+            0x03, 0x20, // width = 800
+            0x01, // 1 component -> /DeviceGray
+            0x01, 0x11, 0x00,
+            0xFF.toByte(), 0xD9.toByte()
+        )
+        // Minimal valid JPEG with Adobe APP14 + SOF2 (4-component CMYK, 400x300)
+        val cmykJpeg = byteArrayOf(
+            0xFF.toByte(), 0xD8.toByte(),
+            0xFF.toByte(), 0xEE.toByte(), 0x00, 0x07, // APP14 length 7 ("Adobe")
+            'A'.code.toByte(), 'd'.code.toByte(), 'o'.code.toByte(), 'b'.code.toByte(), 'e'.code.toByte(),
+            0xFF.toByte(), 0xC2.toByte(), 0x00, 0x0B, // SOF2 length 11
+            0x08,
+            0x01, 0x2C, // height = 300
+            0x01, 0x90.toByte(), // width = 400
+            0x04, // 4 components -> /DeviceCMYK + /Decode
+            0x01, 0x11, 0x00,
+            0xFF.toByte(), 0xD9.toByte()
+        )
+
+        val supplied = mutableListOf<Int>()
+        val baos = ByteArrayOutputStream()
+        MinimalPdfWriter.writePdfStreaming(
+            output = baos,
+            pageCount = 2,
+            pageSizing = MinimalPdfWriter.PageSizing.A4,
+            title = "فاتورة الكهرباء"
+        ) { idx ->
+            supplied += idx
+            if (idx == 0) PdfJpegPage(grayJpeg, 1, 1) else PdfJpegPage(cmykJpeg, 1, 1)
+        }
+
+        assertEquals(listOf(0, 1), supplied)
+        val pdfText = String(baos.toByteArray(), StandardCharsets.ISO_8859_1)
+        // UTF-16BE hex with BOM for Arabic title
+        assertTrue(pdfText.contains("/Title <FEFF"))
+        // SOF0 grayscale detected with true SOF dimensions
+        assertTrue(pdfText.contains("/Width 800 /Height 600 /ColorSpace /DeviceGray /BitsPerComponent 8"))
+        // SOF2 CMYK + Adobe APP14 detected with /Decode array
+        assertTrue(pdfText.contains("/Width 400 /Height 300 /ColorSpace /DeviceCMYK /Decode [1 0 1 0 1 0 1 0]"))
+    }
 }

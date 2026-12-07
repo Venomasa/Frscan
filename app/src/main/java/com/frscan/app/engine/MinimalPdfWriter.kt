@@ -10,11 +10,34 @@ data class PdfJpegPage(
     val jpegBytes: ByteArray,
     val pixelWidth: Int,
     val pixelHeight: Int
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PdfJpegPage) return false
+        return pixelWidth == other.pixelWidth &&
+            pixelHeight == other.pixelHeight &&
+            jpegBytes.contentEquals(other.jpegBytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = jpegBytes.contentHashCode()
+        result = 31 * result + pixelWidth
+        result = 31 * result + pixelHeight
+        return result
+    }
+}
+
+internal data class JpegMetadata(
+    val width: Int,
+    val height: Int,
+    val components: Int,
+    val bitsPerComponent: Int,
+    val hasAdobeApp14: Boolean
 )
 
 /**
- * Pure-Kotlin, zero-dependency PDF 1.4 writer that embeds JPEG streams directly
- * using /DCTDecode without re-encoding or inflating PDF file size.
+ * Pure-Kotlin, zero-dependency PDF 1.4 streaming writer that embeds JPEG streams directly
+ * using /DCTDecode in O(1) page memory without re-encoding or inflating PDF file size.
  */
 object MinimalPdfWriter {
 
@@ -27,12 +50,104 @@ object MinimalPdfWriter {
     const val A4_WIDTH_PT = 595.28f
     const val A4_HEIGHT_PT = 841.89f
     private const val A4_MARGIN_PT = 16f
+    private const val PDF_MAX_DIMENSION_PT = 14_400f
 
     /**
-     * Estimates fixed PDF object overhead so compression budgeting is deterministic.
+     * Estimates fixed PDF object + xref overhead so compression budgeting is deterministic.
      */
     fun estimatePdfOverheadBytes(pageCount: Int): Int {
-        return 320 + pageCount * 360
+        return 340 + pageCount * 480
+    }
+
+    /**
+     * Pure-Kotlin JPEG SOF0/SOF2 + Adobe APP14 parser (unit-tested).
+     * Returns null if [bytes] does not contain a standard JPEG SOF marker.
+     */
+    internal fun inspectJpeg(bytes: ByteArray): JpegMetadata? {
+        if (bytes.size < 4 || (bytes[0].toInt() and 0xFF) != 0xFF || (bytes[1].toInt() and 0xFF) != 0xD8) {
+            return null
+        }
+        var i = 2
+        var hasAdobeApp14 = false
+        while (i + 1 < bytes.size) {
+            while (i < bytes.size && (bytes[i].toInt() and 0xFF) != 0xFF) i++
+            while (i < bytes.size && (bytes[i].toInt() and 0xFF) == 0xFF) i++
+            if (i >= bytes.size) break
+
+            val marker = bytes[i].toInt() and 0xFF
+            i++
+            if (marker == 0xD9 || marker == 0xDA) break // EOI or SOS
+            if (marker in 0xD0..0xD7 || marker == 0x01) continue // Standalone markers
+
+            if (i + 1 >= bytes.size) break
+            val segLen = ((bytes[i].toInt() and 0xFF) shl 8) or (bytes[i + 1].toInt() and 0xFF)
+            if (segLen < 2 || i + segLen > bytes.size) break
+
+            if (marker == 0xEE && segLen >= 7) {
+                // Check for "Adobe" signature in APP14
+                if (bytes[i + 2].toInt() == 'A'.code &&
+                    bytes[i + 3].toInt() == 'd'.code &&
+                    bytes[i + 4].toInt() == 'o'.code &&
+                    bytes[i + 5].toInt() == 'b'.code &&
+                    bytes[i + 6].toInt() == 'e'.code
+                ) {
+                    hasAdobeApp14 = true
+                }
+            }
+
+            val isSof = marker in 0xC0..0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC
+            if (isSof && segLen >= 8) {
+                val precision = bytes[i + 2].toInt() and 0xFF
+                val height = ((bytes[i + 3].toInt() and 0xFF) shl 8) or (bytes[i + 4].toInt() and 0xFF)
+                val width = ((bytes[i + 5].toInt() and 0xFF) shl 8) or (bytes[i + 6].toInt() and 0xFF)
+                val components = bytes[i + 7].toInt() and 0xFF
+                if (width > 0 && height > 0 && components in listOf(1, 3, 4)) {
+                    return JpegMetadata(
+                        width = width,
+                        height = height,
+                        components = components,
+                        bitsPerComponent = precision.coerceIn(1, 16),
+                        hasAdobeApp14 = hasAdobeApp14
+                    )
+                }
+            }
+            i += segLen
+        }
+        return null
+    }
+
+    /**
+     * Encodes PDF string values preserving full Unicode (including Arabic) using PDF UTF-16BE
+     * hex strings (<FEFF...>) whenever non-ASCII characters are present, and standard ASCII
+     * literal strings (...) for pure ASCII titles.
+     */
+    internal fun formatPdfTextString(raw: String, fallback: String = "Frscan Document"): String {
+        val cleaned = raw.replace(Regex("[\\u0000-\\u001F]"), "").trim()
+        val effective = cleaned.ifBlank { fallback }
+        val isPureAscii = effective.all { it.code in 32..126 }
+        if (isPureAscii) {
+            val sb = StringBuilder(effective.length + 4)
+            sb.append('(')
+            for (ch in effective) {
+                when (ch) {
+                    '(', ')', '\\' -> sb.append('\\').append(ch)
+                    else -> sb.append(ch)
+                }
+            }
+            sb.append(')')
+            return sb.toString()
+        }
+        val utf16Bytes = effective.toByteArray(StandardCharsets.UTF_16BE)
+        val hex = StringBuilder(utf16Bytes.size * 2 + 6)
+        hex.append("<FEFF")
+        val digits = "0123456789ABCDEF"
+        for (b in utf16Bytes) {
+            val v = b.toInt() and 0xFF
+            hex.append(digits[v ushr 4])
+            hex.append(digits[v and 0x0F])
+        }
+        hex.append('>')
+        return hex.toString()
     }
 
     fun writePdf(
@@ -41,7 +156,26 @@ object MinimalPdfWriter {
         pageSizing: PageSizing,
         title: String = "Frscan Document"
     ): Long {
-        require(pages.isNotEmpty()) { "Cannot write an empty PDF" }
+        return writePdfStreaming(
+            output = output,
+            pageCount = pages.size,
+            pageSizing = pageSizing,
+            title = title
+        ) { idx -> pages[idx] }
+    }
+
+    /**
+     * Streams a multi-page PDF directly to [output], invoking [pageProvider] one page at a time
+     * so peak heap usage remains O(1) page regardless of document length.
+     */
+    fun writePdfStreaming(
+        output: OutputStream,
+        pageCount: Int,
+        pageSizing: PageSizing,
+        title: String = "Frscan Document",
+        pageProvider: (pageIndex: Int) -> PdfJpegPage
+    ): Long {
+        require(pageCount > 0) { "Cannot write an empty PDF" }
 
         val buffered = BufferedOutputStream(output, 16 * 1024)
         var offset = 0L
@@ -57,7 +191,7 @@ object MinimalPdfWriter {
             offset += bytes.size
         }
 
-        val totalObjects = 2 + pages.size * 3 + 1 // Catalog, Pages, (Page + Contents + Image) * N, Info
+        val totalObjects = 2 + pageCount * 3 + 1 // Catalog, Pages, (Page + Contents + Image) * N, Info
         val offsets = LongArray(totalObjects + 1)
 
         // Header + binary marker comment
@@ -70,19 +204,30 @@ object MinimalPdfWriter {
         writeAscii("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
 
         // Object 2: Pages
-        val kidsRefs = (0 until pages.size).joinToString(" ") { idx -> "${3 + idx * 3} 0 R" }
+        val kidsRefs = (0 until pageCount).joinToString(" ") { idx -> "${3 + idx * 3} 0 R" }
         offsets[2] = offset
-        writeAscii("2 0 obj\n<< /Type /Pages /Kids [$kidsRefs] /Count ${pages.size} >>\nendobj\n")
+        writeAscii("2 0 obj\n<< /Type /Pages /Kids [$kidsRefs] /Count $pageCount >>\nendobj\n")
 
-        pages.forEachIndexed { idx, page ->
+        for (idx in 0 until pageCount) {
+            val page = pageProvider(idx)
             val pageObjId = 3 + idx * 3
             val contentObjId = pageObjId + 1
             val imageObjId = pageObjId + 2
             val imgName = "/Im${idx + 1}"
 
+            val jpegMeta = inspectJpeg(page.jpegBytes)
+            val imgWidth = max(1, jpegMeta?.width ?: page.pixelWidth)
+            val imgHeight = max(1, jpegMeta?.height ?: page.pixelHeight)
+            val bpc = jpegMeta?.bitsPerComponent ?: 8
+            val (colorSpace, decodeEntry) = when (jpegMeta?.components) {
+                1 -> "/DeviceGray" to ""
+                4 -> "/DeviceCMYK" to if (jpegMeta.hasAdobeApp14) " /Decode [1 0 1 0 1 0 1 0]" else ""
+                else -> "/DeviceRGB" to ""
+            }
+
             val (pageW, pageH, drawW, drawH, drawX, drawY) = computePageGeometry(
-                pixelW = max(1, page.pixelWidth),
-                pixelH = max(1, page.pixelHeight),
+                pixelW = imgWidth,
+                pixelH = imgHeight,
                 sizing = pageSizing
             )
 
@@ -112,17 +257,17 @@ object MinimalPdfWriter {
             // Image XObject (raw JPEG pass-through via /DCTDecode)
             offsets[imageObjId] = offset
             writeAscii(
-                "$imageObjId 0 obj\n<< /Type /XObject /Subtype /Image /Width ${max(1, page.pixelWidth)} /Height ${max(1, page.pixelHeight)} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${page.jpegBytes.size} >>\nstream\n"
+                "$imageObjId 0 obj\n<< /Type /XObject /Subtype /Image /Width $imgWidth /Height $imgHeight /ColorSpace $colorSpace$decodeEntry /BitsPerComponent $bpc /Filter /DCTDecode /Length ${page.jpegBytes.size} >>\nstream\n"
             )
             writeBytes(page.jpegBytes)
             writeAscii("\nendstream\nendobj\n")
         }
 
-        // Info object
+        // Info object with full Unicode / Arabic title support
         val infoObjId = totalObjects
-        val safeTitle = escapePdfLiteral(title)
+        val encodedTitle = formatPdfTextString(title)
         offsets[infoObjId] = offset
-        writeAscii("$infoObjId 0 obj\n<< /Producer (Frscan) /Title ($safeTitle) >>\nendobj\n")
+        writeAscii("$infoObjId 0 obj\n<< /Producer (Frscan) /Title $encodedTitle >>\nendobj\n")
 
         // Cross-reference table
         val xrefStart = offset
@@ -151,8 +296,13 @@ object MinimalPdfWriter {
     private fun computePageGeometry(pixelW: Int, pixelH: Int, sizing: PageSizing): PageBox {
         return when (sizing) {
             PageSizing.AUTO -> {
-                val pageW = A4_WIDTH_PT
-                val pageH = pageW * (pixelH.toFloat() / pixelW.toFloat())
+                var pageW = A4_WIDTH_PT
+                var pageH = pageW * (pixelH.toFloat() / pixelW.toFloat())
+                if (pageH > PDF_MAX_DIMENSION_PT) {
+                    val scale = PDF_MAX_DIMENSION_PT / pageH
+                    pageH = PDF_MAX_DIMENSION_PT
+                    pageW = (pageW * scale).coerceAtLeast(36f)
+                }
                 PageBox(pageW, pageH, pageW, pageH, 0f, 0f)
             }
             PageSizing.A4 -> {
@@ -171,18 +321,5 @@ object MinimalPdfWriter {
                 PageBox(pageW, pageH, drawW, drawH, drawX, drawY)
             }
         }
-    }
-
-    private fun escapePdfLiteral(raw: String): String {
-        val sb = StringBuilder(raw.length)
-        for (ch in raw) {
-            if (ch.code in 32..126) {
-                when (ch) {
-                    '(', ')', '\\' -> sb.append('\\').append(ch)
-                    else -> sb.append(ch)
-                }
-            }
-        }
-        return sb.toString().ifBlank { "Frscan Document" }
     }
 }

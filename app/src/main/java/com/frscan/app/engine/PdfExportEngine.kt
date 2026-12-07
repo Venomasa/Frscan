@@ -166,26 +166,22 @@ class PdfExportEngine(
             )
         }
 
-        // PDF format: stream pages one at a time, keep compressed JPEG payloads
+        // PDF format: stream pages one at a time directly to disk in O(1) RAM
         val perPageBudget = targetKb?.let { computePerPageBudgetBytes(it, pages.size) }
-        val pdfPages = ArrayList<PdfJpegPage>(pages.size)
-
-        for (page in pages) {
-            pdfPages += encodePageForExport(
-                page = page,
-                options = options,
-                perPageBudget = perPageBudget
-            )
-        }
-
         val pdfFile = File(exportDir, "$safeName.pdf")
         val writtenBytes = FileOutputStream(pdfFile).use { out ->
-            MinimalPdfWriter.writePdf(
+            MinimalPdfWriter.writePdfStreaming(
                 output = out,
-                pages = pdfPages,
+                pageCount = pages.size,
                 pageSizing = options.pageSizing,
                 title = safeName
-            )
+            ) { idx ->
+                encodePageForExport(
+                    page = pages[idx],
+                    options = options,
+                    perPageBudget = perPageBudget
+                )
+            }
         }
 
         val exceeded = targetKb != null && writtenBytes > targetKb.toLong() * 1024L
@@ -203,6 +199,7 @@ class PdfExportEngine(
         perPageBudget: Long?
     ): PdfJpegPage {
         val file = File(page.processedPath)
+        val needsWatermark = options.watermarkEnabled && options.watermarkText.isNotBlank()
 
         if (perPageBudget == null) {
             if (shouldPassThroughOriginal(options)) {
@@ -216,15 +213,53 @@ class PdfExportEngine(
             return renderStep(file, step, options)
         }
 
-        var best: PdfJpegPage? = null
-        for (step in COMPRESSION_LADDER) {
-            val candidate = renderStep(file, step, options)
-            best = candidate
-            if (candidate.jpegBytes.size <= perPageBudget) {
-                return candidate
-            }
+        // Fast-path: if unwatermarked original already fits within the page budget, embed verbatim
+        if (!needsWatermark && file.exists() && file.length() in 1L..perPageBudget) {
+            readOriginalJpegVerbatim(file)?.let { return it }
         }
-        return best ?: renderStep(file, COMPRESSION_LADDER.last(), options)
+
+        // Single-decode ladder: decode once at top ladder dimension, watermark once, step down in RAM
+        val initialMaxDim = COMPRESSION_LADDER.first().maxDim
+        val decoded = decodeSampled(file, initialMaxDim, mutable = needsWatermark)
+            ?: throw IllegalStateException("Missing page image: ${file.name}")
+
+        var working: Bitmap = decoded
+        try {
+            working = scaleDownIfNeeded(working, initialMaxDim)
+            if (needsWatermark) {
+                if (!working.isMutable) {
+                    val copy = working.copy(Bitmap.Config.ARGB_8888, true)
+                        ?: throw IllegalStateException("Failed to allocate mutable bitmap")
+                    working.recycle()
+                    working = copy
+                }
+                WatermarkRenderer.applyWatermarkInPlace(
+                    bitmap = working,
+                    text = options.watermarkText,
+                    opacityFraction = options.watermarkOpacity
+                )
+            }
+
+            var best: PdfJpegPage? = null
+            for (step in COMPRESSION_LADDER) {
+                working = scaleDownIfNeeded(working, step.maxDim)
+                val baos = ByteArrayOutputStream(64 * 1024)
+                val compressed = working.compress(Bitmap.CompressFormat.JPEG, step.jpegQuality, baos)
+                if (!compressed) throw IOException("Failed to encode page ${file.name}")
+                val candidate = PdfJpegPage(
+                    jpegBytes = baos.toByteArray(),
+                    pixelWidth = working.width,
+                    pixelHeight = working.height
+                )
+                best = candidate
+                if (candidate.jpegBytes.size <= perPageBudget) {
+                    return candidate
+                }
+            }
+            return best ?: throw IOException("Failed to encode page ${file.name}")
+        } finally {
+            if (!working.isRecycled) working.recycle()
+        }
     }
 
     private fun readOriginalJpegVerbatim(file: File): PdfJpegPage? {

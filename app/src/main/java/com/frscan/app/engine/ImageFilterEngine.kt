@@ -6,6 +6,9 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 enum class PageFilterType {
     ORIGINAL,
@@ -59,12 +62,147 @@ object ImageFilterEngine {
                 }
             }
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            paint.colorFilter = ColorMatrixColorFilter(colorMatrixFor(filterType))
-            canvas.drawBitmap(source, matrix, paint)
+            if (filterType == PageFilterType.BW_CRISP) {
+                canvas.drawBitmap(source, matrix, paint)
+                applyIlluminationAwareBwInPlace(out)
+            } else {
+                paint.colorFilter = ColorMatrixColorFilter(colorMatrixFor(filterType))
+                canvas.drawBitmap(source, matrix, paint)
+            }
             return out
         } catch (t: Throwable) {
             out.recycle()
             throw t
+        }
+    }
+
+    /**
+     * Pure-Kotlin shadow normalization transfer function (unit-tested):
+     * Divides pixel luminance by its smooth local paper background estimate so hand shadows
+     * and uneven desk lighting map cleanly to crisp white paper while keeping ink dark and sharp.
+     */
+    internal fun normalizeShadowPixel(lum: Float, localBackground: Float): Int {
+        val safeBg = localBackground.coerceAtLeast(48f)
+        val reflectance = (lum / safeBg).coerceIn(0f, 1.3f)
+        return when {
+            reflectance >= 0.88f -> 255
+            reflectance <= 0.42f -> 0
+            else -> {
+                val t = (reflectance - 0.42f) / (0.88f - 0.42f)
+                // Smooth steep S-curve for crisp anti-aliased Arabic & Latin glyphs
+                val curved = t * t * (3f - 2f * t)
+                (curved * 255f).roundToInt().coerceIn(0, 255)
+            }
+        }
+    }
+
+    /**
+     * Removes uneven lighting and hand shadows in-place using a 32x32 morphological bright-envelope
+     * background map and row-by-row processing (~14 KB working buffer, zero extra full-page bitmap).
+     */
+    private fun applyIlluminationAwareBwInPlace(bitmap: Bitmap) {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 8 || h < 8) return
+
+        val gridW = 32
+        val gridH = 32
+        val small = Bitmap.createScaledBitmap(bitmap, gridW, gridH, true)
+        val bgGrid = FloatArray(gridW * gridH)
+        try {
+            val smallPx = IntArray(gridW * gridH)
+            small.getPixels(smallPx, 0, gridW, 0, 0, gridW, gridH)
+            val smallLum = FloatArray(gridW * gridH)
+            for (i in smallPx.indices) {
+                val c = smallPx[i]
+                val r = (c ushr 16) and 0xFF
+                val g = (c ushr 8) and 0xFF
+                val b = c and 0xFF
+                smallLum[i] = 0.299f * r + 0.587f * g + 0.114f * b
+            }
+
+            // 3x3 morphological dilation (local bright envelope) so dark ink does not darken the paper estimate
+            val dilated = FloatArray(gridW * gridH)
+            for (gy in 0 until gridH) {
+                for (gx in 0 until gridW) {
+                    var maxVal = 0f
+                    for (dy in -1..1) {
+                        val ny = (gy + dy).coerceIn(0, gridH - 1)
+                        val rowOff = ny * gridW
+                        for (dx in -1..1) {
+                            val nx = (gx + dx).coerceIn(0, gridW - 1)
+                            val v = smallLum[rowOff + nx]
+                            if (v > maxVal) maxVal = v
+                        }
+                    }
+                    dilated[gy * gridW + gx] = maxVal
+                }
+            }
+
+            // Two 3x3 box-blur passes to make the illumination field smooth across shadow edges
+            var cur = dilated
+            var tmp = bgGrid
+            repeat(2) {
+                for (gy in 0 until gridH) {
+                    for (gx in 0 until gridW) {
+                        var sum = 0f
+                        var cnt = 0
+                        for (dy in -1..1) {
+                            val ny = (gy + dy).coerceIn(0, gridH - 1)
+                            val rowOff = ny * gridW
+                            for (dx in -1..1) {
+                                val nx = (gx + dx).coerceIn(0, gridW - 1)
+                                sum += cur[rowOff + nx]
+                                cnt++
+                            }
+                        }
+                        tmp[gy * gridW + gx] = sum / cnt
+                    }
+                }
+                val swap = cur
+                cur = tmp
+                tmp = swap
+            }
+            if (cur !== bgGrid) {
+                cur.copyInto(bgGrid)
+            }
+        } finally {
+            if (small !== bitmap) small.recycle()
+        }
+
+        val rowBuf = IntArray(w)
+        val scaleX = (gridW - 1).toFloat() / max(1, w - 1).toFloat()
+        val scaleY = (gridH - 1).toFloat() / max(1, h - 1).toFloat()
+
+        for (y in 0 until h) {
+            bitmap.getPixels(rowBuf, 0, w, 0, y, w, 1)
+            val fy = y * scaleY
+            val y0 = fy.toInt().coerceIn(0, gridH - 1)
+            val y1 = min(gridH - 1, y0 + 1)
+            val wy = fy - y0
+            val row0 = y0 * gridW
+            val row1 = y1 * gridW
+
+            for (x in 0 until w) {
+                val c = rowBuf[x]
+                val r = (c ushr 16) and 0xFF
+                val g = (c ushr 8) and 0xFF
+                val b = c and 0xFF
+                val lum = 0.299f * r + 0.587f * g + 0.114f * b
+
+                val fx = x * scaleX
+                val x0 = fx.toInt().coerceIn(0, gridW - 1)
+                val x1 = min(gridW - 1, x0 + 1)
+                val wx = fx - x0
+
+                val top = bgGrid[row0 + x0] * (1f - wx) + bgGrid[row0 + x1] * wx
+                val bot = bgGrid[row1 + x0] * (1f - wx) + bgGrid[row1 + x1] * wx
+                val localBg = top * (1f - wy) + bot * wy
+
+                val v = normalizeShadowPixel(lum, localBg)
+                rowBuf[x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+            }
+            bitmap.setPixels(rowBuf, 0, w, 0, y, w, 1)
         }
     }
 

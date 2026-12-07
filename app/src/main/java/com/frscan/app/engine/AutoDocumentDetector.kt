@@ -1,7 +1,9 @@
 package com.frscan.app.engine
 
 import android.graphics.Bitmap
+import android.os.Build
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -11,7 +13,7 @@ object AutoDocumentDetector {
 
     /**
      * Pure-Kotlin geometry validator (unit-tested):
-     * Ensures [quad] is strictly convex, non-degenerate, covers a realistic document
+     * Ensures [quad] is strictly clockwise convex, non-degenerate, covers a realistic document
      * area (15%..93% of frame so full-bleed scans aren't over-cropped), and has sensible edge lengths.
      */
     fun isValidDocumentQuad(quad: NormalizedQuad): Boolean {
@@ -22,7 +24,9 @@ object AutoDocumentDetector {
             quad.bottomLeftX to quad.bottomLeftY
         )
 
-        if (pts.any { (x, y) -> x < 0f || x > 1f || y < 0f || y > 1f }) return false
+        if (pts.any { (x, y) -> !x.isFinite() || !y.isFinite() || x < 0f || x > 1f || y < 0f || y > 1f }) {
+            return false
+        }
 
         for (i in 0 until 4) {
             val (x1, y1) = pts[i]
@@ -30,19 +34,13 @@ object AutoDocumentDetector {
             if (hypot(x2 - x1, y2 - y1) < 0.18f) return false
         }
 
-        var sign = 0
+        // Enforce strictly clockwise winding in screen space (+X right, +Y down) so quads are never mirrored
         for (i in 0 until 4) {
             val (x0, y0) = pts[i]
             val (x1, y1) = pts[(i + 1) % 4]
             val (x2, y2) = pts[(i + 2) % 4]
             val cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1)
-            if (abs(cross) < 1e-4f) return false
-            val curSign = if (cross > 0f) 1 else -1
-            if (sign == 0) {
-                sign = curSign
-            } else if (sign != curSign) {
-                return false
-            }
+            if (cross <= 1e-4f) return false
         }
 
         var area2 = 0f
@@ -56,8 +54,131 @@ object AutoDocumentDetector {
     }
 
     /**
-     * Detects document corners on a downscaled copy of [source] combining border background
-     * contrast + Sobel edge detection + gradient bounding fallback.
+     * Pure-Kotlin Andrew's Monotone Chain convex hull + maximum-area inscribed 4-corner extractor
+     * (unit-tested). Accurately finds document corners even for strongly trapezoidal perspective
+     * shots or ~45-degree rotated pages where min/max(x±y) clips corners.
+     */
+    internal fun extractQuadFromBoundaryPoints(
+        points: List<Pair<Int, Int>>,
+        w: Int,
+        h: Int,
+        pad: Float = 0.008f
+    ): NormalizedQuad? {
+        if (points.size < 4 || w <= 1 || h <= 1) return null
+        val hull = computeConvexHull(points)
+        if (hull.size < 4) return null
+
+        // Subsample hull only if unusually dense so exact max-area 4-gon stays < 1ms
+        val sampled = if (hull.size <= 48) {
+            hull
+        } else {
+            val step = hull.size.toFloat() / 48f
+            List(48) { i -> hull[(i * step).toInt().coerceIn(0, hull.lastIndex)] }
+        }
+
+        val n = sampled.size
+        var bestArea = -1.0
+        var bestQuad: List<Pair<Int, Int>>? = null
+
+        for (i in 0 until n - 3) {
+            val a = sampled[i]
+            for (j in i + 1 until n - 2) {
+                val b = sampled[j]
+                // Find best k between j+1 and n-2 and best l > k using triangle maximization
+                for (k in j + 1 until n - 1) {
+                    val c = sampled[k]
+                    val areaABC = abs(cross(a, b, c)) * 0.5
+                    // Best fourth vertex l in (k+1..n-1) maximizing triangle (a, c, l)
+                    var bestL = -1
+                    var maxTri = -1.0
+                    for (l in k + 1 until n) {
+                        val tri = abs(cross(a, c, sampled[l])) * 0.5
+                        if (tri > maxTri) {
+                            maxTri = tri
+                            bestL = l
+                        }
+                    }
+                    if (bestL >= 0) {
+                        val total = areaABC + maxTri
+                        if (total > bestArea) {
+                            bestArea = total
+                            bestQuad = listOf(a, b, c, sampled[bestL])
+                        }
+                    }
+                }
+            }
+        }
+
+        val chosen = bestQuad ?: return null
+        val ordered = orderCornersClockwiseFromTopLeft(chosen)
+        val maxX = (w - 1).toFloat()
+        val maxY = (h - 1).toFloat()
+
+        val candidate = NormalizedQuad(
+            topLeftX = (ordered[0].first / maxX - pad).coerceIn(0f, 1f),
+            topLeftY = (ordered[0].second / maxY - pad).coerceIn(0f, 1f),
+            topRightX = (ordered[1].first / maxX + pad).coerceIn(0f, 1f),
+            topRightY = (ordered[1].second / maxY - pad).coerceIn(0f, 1f),
+            bottomRightX = (ordered[2].first / maxX + pad).coerceIn(0f, 1f),
+            bottomRightY = (ordered[2].second / maxY + pad).coerceIn(0f, 1f),
+            bottomLeftX = (ordered[3].first / maxX - pad).coerceIn(0f, 1f),
+            bottomLeftY = (ordered[3].second / maxY + pad).coerceIn(0f, 1f)
+        )
+        return if (isValidDocumentQuad(candidate)) candidate else null
+    }
+
+    private fun cross(o: Pair<Int, Int>, a: Pair<Int, Int>, b: Pair<Int, Int>): Long {
+        return (a.first - o.first).toLong() * (b.second - o.second).toLong() -
+            (a.second - o.second).toLong() * (b.first - o.first).toLong()
+    }
+
+    private fun computeConvexHull(pts: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
+        val sorted = pts.distinct().sortedWith(compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second })
+        if (sorted.size <= 2) return sorted
+
+        val lower = ArrayList<Pair<Int, Int>>(sorted.size)
+        for (p in sorted) {
+            while (lower.size >= 2 && cross(lower[lower.size - 2], lower[lower.size - 1], p) <= 0L) {
+                lower.removeAt(lower.lastIndex)
+            }
+            lower.add(p)
+        }
+
+        val upper = ArrayList<Pair<Int, Int>>(sorted.size)
+        for (i in sorted.lastIndex downTo 0) {
+            val p = sorted[i]
+            while (upper.size >= 2 && cross(upper[upper.size - 2], upper[upper.size - 1], p) <= 0L) {
+                upper.removeAt(upper.lastIndex)
+            }
+            upper.add(p)
+        }
+
+        lower.removeAt(lower.lastIndex)
+        upper.removeAt(upper.lastIndex)
+        lower.addAll(upper)
+        return lower
+    }
+
+    private fun orderCornersClockwiseFromTopLeft(corners: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
+        val cx = corners.sumOf { it.first }.toDouble() / corners.size
+        val cy = corners.sumOf { it.second }.toDouble() / corners.size
+        // In screen coordinates (+X right, +Y down), sorting ascending by atan2(y - cy, x - cx) orders clockwise
+        val cw = corners.sortedBy { atan2(it.second - cy, it.first - cx) }
+        var tlIdx = 0
+        var minSum = Int.MAX_VALUE
+        cw.forEachIndexed { idx, p ->
+            val sum = p.first + p.second
+            if (sum < minSum) {
+                minSum = sum
+                tlIdx = idx
+            }
+        }
+        return List(4) { i -> cw[(tlIdx + i) % 4] }
+    }
+
+    /**
+     * Detects document corners on a downscaled copy of [source] combining robust median border
+     * background contrast + Sobel edge detection + Convex Hull 4-corner fitting.
      * Returns null if image is already full-bleed or edges are ambiguous.
      */
     fun detectDocumentQuad(source: Bitmap): NormalizedQuad? {
@@ -68,7 +189,17 @@ object AutoDocumentDetector {
         val w = (source.width * scale).roundToInt().coerceIn(48, 320)
         val h = (source.height * scale).roundToInt().coerceIn(48, 320)
 
-        val small = Bitmap.createScaledBitmap(source, w, h, true)
+        val scaled = Bitmap.createScaledBitmap(source, w, h, true)
+        val small = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            scaled.config == Bitmap.Config.HARDWARE
+        ) {
+            val swCopy = scaled.copy(Bitmap.Config.ARGB_8888, false)
+            if (scaled !== source) scaled.recycle()
+            swCopy ?: return null
+        } else {
+            scaled
+        }
+
         return try {
             detectOnSmallBitmap(small, w, h)
         } finally {
@@ -105,32 +236,38 @@ object AutoDocumentDetector {
             }
         }
 
+        // Robust median border background sampling (resists document touching one frame edge)
         val borderX = max(2, (w * 0.045f).roundToInt())
         val borderY = max(2, (h * 0.045f).roundToInt())
 
-        var sumR = 0.0
-        var sumG = 0.0
-        var sumB = 0.0
-        var count = 0
+        val rSamples = ArrayList<Int>(w * 8)
+        val gSamples = ArrayList<Int>(w * 8)
+        val bSamples = ArrayList<Int>(w * 8)
         for (y in 0 until h) {
             val inY = y < borderY || y >= h - borderY
             for (x in 0 until w) {
                 if (inY || x < borderX || x >= w - borderX) {
                     val c = pixels[y * w + x]
-                    sumR += (c ushr 16) and 0xFF
-                    sumG += (c ushr 8) and 0xFF
-                    sumB += c and 0xFF
-                    count++
+                    rSamples.add((c ushr 16) and 0xFF)
+                    gSamples.add((c ushr 8) and 0xFF)
+                    bSamples.add(c and 0xFF)
                 }
             }
         }
+        val count = rSamples.size
         if (count == 0) return null
-        val bgR = (sumR / count).toFloat()
-        val bgG = (sumG / count).toFloat()
-        val bgB = (sumB / count).toFloat()
+
+        rSamples.sort()
+        gSamples.sort()
+        bSamples.sort()
+        val mid = count / 2
+        val bgR = rSamples[mid].toFloat()
+        val bgG = gSamples[mid].toFloat()
+        val bgB = bSamples[mid].toFloat()
         val bgLum = 0.299f * bgR + 0.587f * bgG + 0.114f * bgB
 
-        var distSum = 0.0
+        val borderDists = FloatArray(count)
+        var idxSample = 0
         for (y in 0 until h) {
             val inY = y < borderY || y >= h - borderY
             for (x in 0 until w) {
@@ -139,14 +276,15 @@ object AutoDocumentDetector {
                     val dr = ((c ushr 16) and 0xFF) - bgR
                     val dg = ((c ushr 8) and 0xFF) - bgG
                     val db = (c and 0xFF) - bgB
-                    distSum += sqrt(dr * dr + dg * dg + db * db)
+                    borderDists[idxSample++] = sqrt(dr * dr + dg * dg + db * db)
                 }
             }
         }
-        val meanBorderDev = (distSum / count).toFloat()
-        val colorThreshold = max(28f, meanBorderDev * 2.15f).coerceAtMost(90f)
+        borderDists.sort()
+        val medianDev = borderDists[count / 2]
+        val colorThreshold = max(28f, medianDev * 2.6f).coerceAtMost(85f)
 
-        // Pass 1: Color + edge hybrid foreground mask
+        // Pass 1: Color-contrast foreground mask (avoids bridging desk wood-grain edges)
         val rawMask = BooleanArray(w * h)
         for (i in pixels.indices) {
             val c = pixels[i]
@@ -155,8 +293,8 @@ object AutoDocumentDetector {
             val b = (c and 0xFF).toFloat()
             val dist = sqrt((r - bgR) * (r - bgR) + (g - bgG) * (g - bgG) + (b - bgB) * (b - bgB))
             val isColorDiff = dist > colorThreshold && (lum[i] >= bgLum - 22f || dist > colorThreshold * 1.25f)
-            val isStrongEdge = edges[i] > 110f
-            rawMask[i] = isColorDiff || isStrongEdge
+            val isVeryStrongEdge = edges[i] > 145f && dist > colorThreshold * 0.6f
+            rawMask[i] = isColorDiff || isVeryStrongEdge
         }
 
         // 3x3 morphological smoothing
@@ -175,10 +313,10 @@ object AutoDocumentDetector {
             }
         }
 
-        // Connected-component extraction
+        // Connected-component extraction -> Convex Hull 4-corner fit
         val component = findLargestComponent(cleanMask, w, h)
         if (component != null) {
-            val quad = extractQuadFromComponent(component, w, h)
+            val quad = extractQuadFromComponent(component, cleanMask, w, h)
             if (quad != null) return quad
         }
 
@@ -233,40 +371,23 @@ object AutoDocumentDetector {
         return if (frac in 0.14f..0.92f) comp else null
     }
 
-    private fun extractQuadFromComponent(component: IntArray, w: Int, h: Int): NormalizedQuad? {
-        var minSum = Int.MAX_VALUE
-        var maxSum = Int.MIN_VALUE
-        var minDiff = Int.MAX_VALUE
-        var maxDiff = Int.MIN_VALUE
-
-        var tlX = 0; var tlY = 0
-        var trX = 0; var trY = 0
-        var brX = 0; var brY = 0
-        var blX = 0; var blY = 0
-
+    private fun extractQuadFromComponent(
+        component: IntArray,
+        mask: BooleanArray,
+        w: Int,
+        h: Int
+    ): NormalizedQuad? {
+        val boundary = ArrayList<Pair<Int, Int>>(component.size / 6 + 16)
         for (idx in component) {
             val x = idx % w
             val y = idx / w
-            val sum = x + y
-            val diff = x - y
-            if (sum < minSum) { minSum = sum; tlX = x; tlY = y }
-            if (sum > maxSum) { maxSum = sum; brX = x; brY = y }
-            if (diff > maxDiff) { maxDiff = diff; trX = x; trY = y }
-            if (diff < minDiff) { minDiff = diff; blX = x; blY = y }
+            val isEdge = x == 0 || x == w - 1 || y == 0 || y == h - 1 ||
+                !mask[idx - 1] || !mask[idx + 1] || !mask[idx - w] || !mask[idx + w]
+            if (isEdge) {
+                boundary.add(x to y)
+            }
         }
-
-        val pad = 0.01f
-        val candidate = NormalizedQuad(
-            topLeftX = (tlX.toFloat() / w - pad).coerceIn(0f, 1f),
-            topLeftY = (tlY.toFloat() / h - pad).coerceIn(0f, 1f),
-            topRightX = (trX.toFloat() / w + pad).coerceIn(0f, 1f),
-            topRightY = (trY.toFloat() / h - pad).coerceIn(0f, 1f),
-            bottomRightX = (brX.toFloat() / w + pad).coerceIn(0f, 1f),
-            bottomRightY = (brY.toFloat() / h + pad).coerceIn(0f, 1f),
-            bottomLeftX = (blX.toFloat() / w - pad).coerceIn(0f, 1f),
-            bottomLeftY = (blY.toFloat() / h + pad).coerceIn(0f, 1f)
-        )
-        return if (isValidDocumentQuad(candidate)) candidate else null
+        return extractQuadFromBoundaryPoints(boundary, w, h)
     }
 
     private fun detectByEdgeProjection(edges: FloatArray, w: Int, h: Int): NormalizedQuad? {
@@ -292,15 +413,17 @@ object AutoDocumentDetector {
         val left = (2 until w - 2).firstOrNull { colCounts[it] >= minColHits } ?: return null
         val right = (w - 3 downTo 2).firstOrNull { colCounts[it] >= minColHits } ?: return null
 
+        val maxX = (w - 1).toFloat()
+        val maxY = (h - 1).toFloat()
         val candidate = NormalizedQuad(
-            topLeftX = (left.toFloat() / w).coerceIn(0f, 1f),
-            topLeftY = (top.toFloat() / h).coerceIn(0f, 1f),
-            topRightX = (right.toFloat() / w).coerceIn(0f, 1f),
-            topRightY = (top.toFloat() / h).coerceIn(0f, 1f),
-            bottomRightX = (right.toFloat() / w).coerceIn(0f, 1f),
-            bottomRightY = (bottom.toFloat() / h).coerceIn(0f, 1f),
-            bottomLeftX = (left.toFloat() / w).coerceIn(0f, 1f),
-            bottomLeftY = (bottom.toFloat() / h).coerceIn(0f, 1f)
+            topLeftX = (left / maxX).coerceIn(0f, 1f),
+            topLeftY = (top / maxY).coerceIn(0f, 1f),
+            topRightX = (right / maxX).coerceIn(0f, 1f),
+            topRightY = (top / maxY).coerceIn(0f, 1f),
+            bottomRightX = (right / maxX).coerceIn(0f, 1f),
+            bottomRightY = (bottom / maxY).coerceIn(0f, 1f),
+            bottomLeftX = (left / maxX).coerceIn(0f, 1f),
+            bottomLeftY = (bottom / maxY).coerceIn(0f, 1f)
         )
         return if (isValidDocumentQuad(candidate)) candidate else null
     }

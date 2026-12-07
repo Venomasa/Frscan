@@ -45,7 +45,7 @@ data class DocumentEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("documentId"), Index("pageIndex")]
+    indices = [Index(value = ["documentId", "pageIndex"])]
 )
 data class PageEntity(
     @PrimaryKey(autoGenerate = true)

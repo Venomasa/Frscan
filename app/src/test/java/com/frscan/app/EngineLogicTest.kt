@@ -7,6 +7,7 @@ import com.frscan.app.engine.AutoDocumentDetector
 import com.frscan.app.engine.BookSplitEngine
 import com.frscan.app.engine.IdCardComposer
 import com.frscan.app.engine.IdCardRect
+import com.frscan.app.engine.ImageFilterEngine
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.PdfExportEngine
 import com.frscan.app.engine.PerspectiveCropEngine
@@ -150,5 +151,48 @@ class EngineLogicTest {
 
         assertEquals(270, DocumentRepository.normalizeRotation(0, -90))
         assertEquals(0, DocumentRepository.normalizeRotation(270, 90))
+    }
+
+    @Test
+    fun illuminationAwareBw_normalizesShadowedPaperToWhiteWhileKeepingInkBlack() {
+        // Shadowed white paper (lum 110 under shadow bg 118) -> pure white 255
+        assertEquals(255, ImageFilterEngine.normalizeShadowPixel(lum = 110f, localBackground = 118f))
+        // Bright white paper (lum 235 under bright bg 240) -> pure white 255
+        assertEquals(255, ImageFilterEngine.normalizeShadowPixel(lum = 235f, localBackground = 240f))
+        // Dark ink under shadow (lum 35 under shadow bg 118) -> jet black 0
+        assertEquals(0, ImageFilterEngine.normalizeShadowPixel(lum = 35f, localBackground = 118f))
+        // Dark ink under bright lamp (lum 50 under bright bg 240) -> jet black 0
+        assertEquals(0, ImageFilterEngine.normalizeShadowPixel(lum = 50f, localBackground = 240f))
+    }
+
+    @Test
+    fun convexHullDetector_extractsTrapezoidCornersAccuratelyAndRejectsCounterClockwise() {
+        // Perspective trapezoid on a 200x200 frame (narrow top, wide bottom)
+        val corners = listOf(60 to 30, 140 to 30, 180 to 170, 20 to 170)
+        val boundary = mutableListOf<Pair<Int, Int>>()
+        for (i in 0 until 4) {
+            val (x1, y1) = corners[i]
+            val (x2, y2) = corners[(i + 1) % 4]
+            for (s in 0..20) {
+                val t = s / 20f
+                boundary += (x1 + ((x2 - x1) * t).toInt()) to (y1 + ((y2 - y1) * t).toInt())
+            }
+        }
+        val quad = AutoDocumentDetector.extractQuadFromBoundaryPoints(boundary, w = 200, h = 200, pad = 0f)
+        assertTrue("Expected valid trapezoid quad", quad != null)
+        assertEquals(60f / 199f, quad!!.topLeftX, 0.02f)
+        assertEquals(30f / 199f, quad.topLeftY, 0.02f)
+        assertEquals(140f / 199f, quad.topRightX, 0.02f)
+        assertEquals(180f / 199f, quad.bottomRightX, 0.02f)
+        assertEquals(20f / 199f, quad.bottomLeftX, 0.02f)
+
+        // Counter-clockwise (mirrored) quad must now be rejected
+        val mirrored = NormalizedQuad(
+            topLeftX = 0.85f, topLeftY = 0.12f,
+            topRightX = 0.15f, topRightY = 0.12f,
+            bottomRightX = 0.15f, bottomRightY = 0.88f,
+            bottomLeftX = 0.85f, bottomLeftY = 0.88f
+        )
+        assertFalse(AutoDocumentDetector.isValidDocumentQuad(mirrored))
     }
 }
