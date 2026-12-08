@@ -14,12 +14,12 @@ import kotlin.math.roundToInt
 /**
  * Turns imported pages the right way up (photos taken sideways, and pages ML Kit's document
  * scanner returns upside down) in three layers:
- *  1. [TextOrientationDetector] (pure Kotlin, ~tens of ms) finds whether text runs across or
- *     down the page, settles clearly upright pages and pages without text, and picks the densest
- *     text lines as an OCR sample.
+ *  1. [TextOrientationDetector] (pure Kotlin, ~tens of ms) looks at the detected sheet only,
+ *     finds whether text runs across or down it, settles clearly upright pages and pages without
+ *     text, and picks the densest text lines as an OCR sample.
  *  2. Tesseract (bundled `ara+eng` fast LSTM models) reads that sample as captured and rotated
  *     180 degrees (both sideways turns for vertical text); the page is only turned when one way
- *     reads clearly better ([OcrOrientationRule]).
+ *     reads clearly better ([OcrOrientationRule]). Without OCR nothing is turned.
  *  3. The caller stores the result non-destructively as `rotationDegrees`, so the UI can offer a
  *     one-tap undo.
  *
@@ -60,12 +60,12 @@ class PageOrientationCorrector(private val context: Context) {
             val w = max(1, (page.width * scale).roundToInt())
             val h = max(1, (page.height * scale).roundToInt())
             val small = if (scale < 1f) Bitmap.createScaledBitmap(page, w, h, true) else page
-            var region: IntArray? = null
+            var sheet: NormalizedQuad? = null
             val lum = try {
                 val pixels = IntArray(w * h)
                 small.getPixels(pixels, 0, w, 0, 0, w, h)
-                // Uncropped photos: judge the text direction on the sheet only, not the desk around it
-                region = AutoDocumentDetector.detect(pixels, w, h)?.let { q -> paperRegion(q, w, h) }
+                // Uncropped photos: judge the text on the sheet only, not the desk around it
+                sheet = AutoDocumentDetector.detect(pixels, w, h)
                 IntArray(w * h) { i ->
                     val c = pixels[i]
                     (((c ushr 16) and 0xFF) * 299 + ((c ushr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
@@ -73,25 +73,30 @@ class PageOrientationCorrector(private val context: Context) {
             } finally {
                 if (small !== page) small.recycle()
             }
-            val ink = TextOrientationDetector.binarize(lum, w, h)
-            if (TextOrientationDetector.textAxis(ink, w, h, region) == TextAxis.VERTICAL) {
-                return evaluateSideways(page, lum, w, h, scale)
+            val layout = TextOrientationDetector.pageLayout(lum, w, h, sheet)
+            val x0 = layout.region?.get(0) ?: 0
+            val y0 = layout.region?.get(1) ?: 0
+            return if (layout.axis == TextAxis.VERTICAL) {
+                evaluateSideways(page, layout.analysis, x0, scale)
+            } else if (evaluateFlip(page, layout.analysis, y0, scale)) {
+                180
+            } else {
+                0
             }
-            return if (evaluateFlip(page, TextOrientationDetector.analyze(ink, w, h), scale)) 180 else 0
         }
 
-        /** Text runs down the page: decide between a 90 and a 270 degree clockwise turn. */
-        private fun evaluateSideways(page: Bitmap, lum: IntArray, w: Int, h: Int, scale: Float): Int {
-            // Turned 90 degrees clockwise the analysis image is h wide and w tall
-            val turned = TextOrientationDetector.analyzeLuminance(TextOrientationDetector.rotateLuminance90(lum, w, h), h, w)
+        /**
+         * Text runs down the page: decide between a 90 and a 270 degree clockwise turn. [turned]
+         * analyses the sheet turned 90 degrees clockwise; its rows are page columns from [x0].
+         */
+        private fun evaluateSideways(page: Bitmap, turned: OrientationAnalysis, x0: Int, scale: Float): Int {
             if (turned.orientation == TextOrientation.NO_TEXT) return 0
             var confidence90: Int? = null
             var confidence270: Int? = null
             val band = turned.ocrBand
             val api = engine()
             if (band != null && api != null) {
-                // Rows of the turned image are columns of the page as stored
-                val sample = cropColumnsTurned(page, band, scale)
+                val sample = cropColumnsTurned(page, TextBand(band.top + x0, band.bottom + x0), scale)
                 if (sample != null) {
                     try {
                         confidence90 = readConfidence(api, sample)
@@ -106,18 +111,20 @@ class PageOrientationCorrector(private val context: Context) {
                     }
                 }
             }
-            return OcrOrientationRule.chooseSideways(confidence90, confidence270, turned.score)
+            return OcrOrientationRule.chooseSideways(confidence90, confidence270)
         }
 
-        private fun evaluateFlip(page: Bitmap, analysis: OrientationAnalysis, scale: Float): Boolean {
+        /** [analysis] covers the sheet as captured; its rows are page rows from [y0]. */
+        private fun evaluateFlip(page: Bitmap, analysis: OrientationAnalysis, y0: Int, scale: Float): Boolean {
             when (analysis.orientation) {
                 TextOrientation.UPRIGHT, TextOrientation.NO_TEXT -> return false
                 TextOrientation.UPSIDE_DOWN, TextOrientation.UNSURE -> Unit
             }
             val band = analysis.ocrBand ?: return false
-
-            val api = engine() ?: return analysis.isStrongUpsideDown
-            val sample = cropSample(page, band, scale) ?: return false
+            // Without OCR the layout vote alone is not trusted: report-style pages (tables, bold
+            // headers) can read as upside down when they are not, and a wrong flip is worse
+            val api = engine() ?: return false
+            val sample = cropSample(page, TextBand(band.top + y0, band.bottom + y0), scale) ?: return false
             try {
                 val confidenceAsIs = readConfidence(api, sample)
                 val rotated = rotate(sample, 180f)
@@ -186,15 +193,6 @@ class PageOrientationCorrector(private val context: Context) {
         )
         if (scaled !== crop && crop !== page) crop.recycle()
         return scaled
-    }
-
-    /** Bounding box (x0, y0, x1, y1) of a detected sheet in a [w] x [h] image. */
-    private fun paperRegion(q: NormalizedQuad, w: Int, h: Int): IntArray {
-        val x0 = min(q.topLeftX, q.bottomLeftX) * w
-        val x1 = max(q.topRightX, q.bottomRightX) * w
-        val y0 = min(q.topLeftY, q.topRightY) * h
-        val y1 = max(q.bottomLeftY, q.bottomRightY) * h
-        return intArrayOf(x0.toInt(), y0.toInt(), x1.roundToInt(), y1.roundToInt())
     }
 
     private fun rotate(source: Bitmap, degrees: Float): Bitmap {

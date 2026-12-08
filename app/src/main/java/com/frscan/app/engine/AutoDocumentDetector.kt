@@ -2,14 +2,28 @@ package com.frscan.app.engine
 
 import android.graphics.Bitmap
 import android.os.Build
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
+import kotlin.math.sin
 
+/**
+ * Finds the sheet of paper in an uncropped photo (pure Kotlin, unit-tested on real photos).
+ *
+ * Paper is brighter and more neutral than desks, so the photo is first turned into a
+ * "paperness" map (white-balanced luminance minus chroma). Straight edges are collected with a
+ * gradient-directed Hough transform, every set of four lines that forms a plausible sheet is
+ * scored, and the best one wins. An edge only counts where the paper side is clearly brighter
+ * than the other side and the other side does not turn back into paper a little further out;
+ * that rejects table rules, text blocks and dark printed bands inside the page. The image frame
+ * itself is a valid edge where the paper runs out of the photo.
+ */
 object AutoDocumentDetector {
 
     /**
@@ -54,142 +68,40 @@ object AutoDocumentDetector {
         return area in 0.15f..maxArea
     }
 
-    /**
-     * Pure-Kotlin Andrew's Monotone Chain convex hull + maximum-area inscribed 4-corner extractor
-     * (unit-tested). Accurately finds document corners even for strongly trapezoidal perspective
-     * shots or ~45-degree rotated pages where min/max(x±y) clips corners.
-     */
-    internal fun extractQuadFromBoundaryPoints(
-        points: List<Pair<Int, Int>>,
-        w: Int,
-        h: Int,
-        pad: Float = 0.008f,
-        maxArea: Float = 0.95f
-    ): NormalizedQuad? {
-        if (points.size < 4 || w <= 1 || h <= 1) return null
-        val hull = computeConvexHull(points)
-        if (hull.size < 4) return null
-
-        // Subsample hull only if unusually dense so exact max-area 4-gon stays < 1ms
-        val sampled = if (hull.size <= 48) {
-            hull
-        } else {
-            val step = hull.size.toFloat() / 48f
-            List(48) { i -> hull[(i * step).toInt().coerceIn(0, hull.lastIndex)] }
-        }
-
-        val n = sampled.size
-        var bestArea = -1.0
-        var bestQuad: List<Pair<Int, Int>>? = null
-
-        for (i in 0 until n - 3) {
-            val a = sampled[i]
-            for (j in i + 1 until n - 2) {
-                val b = sampled[j]
-                // Find best k between j+1 and n-2 and best l > k using triangle maximization
-                for (k in j + 1 until n - 1) {
-                    val c = sampled[k]
-                    val areaABC = abs(cross(a, b, c)) * 0.5
-                    // Best fourth vertex l in (k+1..n-1) maximizing triangle (a, c, l)
-                    var bestL = -1
-                    var maxTri = -1.0
-                    for (l in k + 1 until n) {
-                        val tri = abs(cross(a, c, sampled[l])) * 0.5
-                        if (tri > maxTri) {
-                            maxTri = tri
-                            bestL = l
-                        }
-                    }
-                    if (bestL >= 0) {
-                        val total = areaABC + maxTri
-                        if (total > bestArea) {
-                            bestArea = total
-                            bestQuad = listOf(a, b, c, sampled[bestL])
-                        }
-                    }
-                }
-            }
-        }
-
-        val chosen = bestQuad ?: return null
-        val ordered = orderCornersClockwiseFromTopLeft(chosen)
-        val maxX = (w - 1).toFloat()
-        val maxY = (h - 1).toFloat()
-
-        val candidate = NormalizedQuad(
-            topLeftX = (ordered[0].first / maxX - pad).coerceIn(0f, 1f),
-            topLeftY = (ordered[0].second / maxY - pad).coerceIn(0f, 1f),
-            topRightX = (ordered[1].first / maxX + pad).coerceIn(0f, 1f),
-            topRightY = (ordered[1].second / maxY - pad).coerceIn(0f, 1f),
-            bottomRightX = (ordered[2].first / maxX + pad).coerceIn(0f, 1f),
-            bottomRightY = (ordered[2].second / maxY + pad).coerceIn(0f, 1f),
-            bottomLeftX = (ordered[3].first / maxX - pad).coerceIn(0f, 1f),
-            bottomLeftY = (ordered[3].second / maxY + pad).coerceIn(0f, 1f)
-        )
-        return if (isValidDocumentQuad(candidate, maxArea)) candidate else null
-    }
-
-    private fun cross(o: Pair<Int, Int>, a: Pair<Int, Int>, b: Pair<Int, Int>): Long {
-        return (a.first - o.first).toLong() * (b.second - o.second).toLong() -
-            (a.second - o.second).toLong() * (b.first - o.first).toLong()
-    }
-
-    private fun computeConvexHull(pts: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
-        val sorted = pts.distinct().sortedWith(compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second })
-        if (sorted.size <= 2) return sorted
-
-        val lower = ArrayList<Pair<Int, Int>>(sorted.size)
-        for (p in sorted) {
-            while (lower.size >= 2 && cross(lower[lower.size - 2], lower[lower.size - 1], p) <= 0L) {
-                lower.removeAt(lower.lastIndex)
-            }
-            lower.add(p)
-        }
-
-        val upper = ArrayList<Pair<Int, Int>>(sorted.size)
-        for (i in sorted.lastIndex downTo 0) {
-            val p = sorted[i]
-            while (upper.size >= 2 && cross(upper[upper.size - 2], upper[upper.size - 1], p) <= 0L) {
-                upper.removeAt(upper.lastIndex)
-            }
-            upper.add(p)
-        }
-
-        lower.removeAt(lower.lastIndex)
-        upper.removeAt(upper.lastIndex)
-        lower.addAll(upper)
-        return lower
-    }
-
-    private fun orderCornersClockwiseFromTopLeft(corners: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
-        val cx = corners.sumOf { it.first }.toDouble() / corners.size
-        val cy = corners.sumOf { it.second }.toDouble() / corners.size
-        // In screen coordinates (+X right, +Y down), sorting ascending by atan2(y - cy, x - cx) orders clockwise
-        val cw = corners.sortedBy { atan2(it.second - cy, it.first - cx) }
-        var tlIdx = 0
-        var minSum = Int.MAX_VALUE
-        cw.forEachIndexed { idx, p ->
-            val sum = p.first + p.second
-            if (sum < minSum) {
-                minSum = sum
-                tlIdx = idx
-            }
-        }
-        return List(4) { i -> cw[(tlIdx + i) % 4] }
-    }
-
     /** Working resolution of the detector (long side, pixels). */
     internal const val WORK_MAX_SIDE = 400
     private const val PRESCALE_MAX_SIDE = 1200
 
-    /** Minimum mean brightness step across a quad's visible edges for it to count as a paper border. */
-    internal const val MIN_EDGE_CONTRAST = 12f
+    /** Strongest straight lines kept from the Hough accumulator. */
+    private const val MAX_LINES = 32
 
-    /** Every visible edge must step at least this much (an edge running through the page fails). */
-    internal const val MIN_SINGLE_EDGE_CONTRAST = 8f
+    /** Each edge pixel votes for line angles within this many degrees of its gradient direction. */
+    private const val VOTE_SPREAD = 3
+    private const val PEAK_THETA = 3
+    private const val PEAK_RHO = 4
 
-    /** Mean and weakest edge contrast of a candidate's visible (non-frame) edges. */
-    internal data class EdgeScore(val mean: Float, val weakest: Float, val edges: Int)
+    /** Paperness step (inside minus outside) a sample needs to support a sheet edge. */
+    private const val EDGE_STEP = 18f
+
+    /** How far past an edge (in sampling offsets) the outside must stay unlike paper. */
+    private const val FAR_STEPS = 10
+
+    /** Opposite sides may differ by this much (degrees); neighbouring sides must meet at 55..125. */
+    private const val PARALLEL_DEG = 35
+    private const val MIN_CORNER_DEG = 55
+    private const val MAX_CORNER_DEG = 125
+
+    /** Share of each side ignored at both ends (rounded or curled corners). */
+    private const val END_TRIM = 0.06f
+
+    /** Supported edge length a sheet needs in total, relative to the long side. */
+    private const val MIN_TOTAL_SUPPORT = 0.6f
+
+    /** A visible side must be supported (or blocked only by nearby paper) along half its length. */
+    private const val MIN_SIDE_SUPPORT = 0.5f
+
+    /** A detected sheet with its score (sum over sides of supported minus unsupported length). */
+    internal data class Candidate(val quad: NormalizedQuad, val score: Float, val support: Int)
 
     /**
      * Detects document corners in [source]. The bitmap is shrunk once by the platform and then
@@ -221,45 +133,453 @@ object AutoDocumentDetector {
         }
     }
 
-    /**
-     * Pure-Kotlin detector on ARGB [pixels] (unit-tested on real photos). Builds several candidate
-     * quads (bright neutral "paper" mask, background-contrast mask, edge projection) and keeps the
-     * one whose non-frame edges show the strongest inside/outside brightness step. Inner table
-     * frames and text blocks have paper on both sides of their lines, so they score near zero.
-     */
-    fun detect(pixels: IntArray, width: Int, height: Int): NormalizedQuad? {
-        // Candidates come most-trusted first; the paper mask follows the real sheet outline, the
-        // fallbacks are only used when it is missing or one of its edges runs through the page.
-        return scoredCandidates(pixels, width, height).firstOrNull { (_, score) ->
-            score != null && score.mean >= MIN_EDGE_CONTRAST && score.weakest >= MIN_SINGLE_EDGE_CONTRAST
-        }?.first
+    /** Pure-Kotlin detector on ARGB [pixels]; null when no sheet edge is clearly visible. */
+    fun detect(pixels: IntArray, width: Int, height: Int): NormalizedQuad? =
+        rankedCandidates(pixels, width, height, limit = 1).firstOrNull()?.quad
+
+    /** Accepted sheet candidates, best first (at most [limit]). */
+    internal fun rankedCandidates(pixels: IntArray, width: Int, height: Int, limit: Int = 3): List<Candidate> {
+        if (width < 64 || height < 64 || pixels.size < width * height) return emptyList()
+        val scene = prepare(pixels, width, height)
+        val lines = findLines(scene)
+        val profiles = ArrayList<EdgeProfile>(lines.size + 4)
+        for ((theta, rho) in lines) profiles += EdgeProfile(scene, theta, rho.toFloat(), frame = false)
+        profiles += EdgeProfile(scene, 0, 0f, frame = true)
+        profiles += EdgeProfile(scene, 0, (scene.w - 1).toFloat(), frame = true)
+        profiles += EdgeProfile(scene, 90, 0f, frame = true)
+        profiles += EdgeProfile(scene, 90, (scene.h - 1).toFloat(), frame = true)
+        return searchQuads(scene, profiles, limit)
     }
 
-    /** Candidate quads, most trusted first, with edge scores (null = all edges on the frame). */
-    internal fun scoredCandidates(pixels: IntArray, width: Int, height: Int): List<Pair<NormalizedQuad, EdgeScore?>> {
-        if (width < 64 || height < 64 || pixels.size < width * height) return emptyList()
+    /** Downsampled, white-balanced paperness map of a photo. */
+    private class Scene(
+        val w: Int,
+        val h: Int,
+        /** 3x3 box-blurred paperness (luminance - 1.6 x chroma). */
+        val paper: FloatArray,
+        /** Otsu split between paper and background paperness. */
+        val paperThreshold: Float,
+        /** Distance (pixels) at which both sides of an edge are sampled. */
+        val offset: Float
+    ) {
+        fun inFrame(x: Float, y: Float) = x >= 0f && y >= 0f && x <= w - 1f && y <= h - 1f
+
+        fun at(x: Float, y: Float): Float {
+            val ix = x.roundToInt().coerceIn(0, w - 1)
+            val iy = y.roundToInt().coerceIn(0, h - 1)
+            return paper[iy * w + ix]
+        }
+    }
+
+    private fun prepare(pixels: IntArray, width: Int, height: Int): Scene {
         val f = max(width, height).toFloat() / WORK_MAX_SIDE
         val w = if (f > 1f) max(16, (width / f).roundToInt()) else width
         val h = if (f > 1f) max(16, (height / f).roundToInt()) else height
         val small = if (w == width && h == height) pixels else areaDownsample(pixels, width, height, w, h)
+        val n = w * h
 
-        val lum = FloatArray(w * h)
-        val chroma = FloatArray(w * h)
-        for (i in 0 until w * h) {
+        // White balance on the brightest tenth so blue- or yellow-tinted paper still reads as neutral
+        val hist = IntArray(256)
+        for (i in 0 until n) hist[luma(small[i])]++
+        var bright = 0
+        var cut = 255
+        while (cut > 0 && bright + hist[cut] < n / 10) {
+            bright += hist[cut]
+            cut--
+        }
+        var sr = 0.0
+        var sg = 0.0
+        var sb = 0.0
+        var cnt = 0
+        for (i in 0 until n) {
             val c = small[i]
-            val r = (c ushr 16) and 0xFF
-            val g = (c ushr 8) and 0xFF
-            val b = c and 0xFF
-            lum[i] = 0.299f * r + 0.587f * g + 0.114f * b
-            chroma[i] = (max(r, max(g, b)) - min(r, min(g, b))).toFloat()
+            if (luma(c) >= cut) {
+                sr += (c ushr 16) and 0xFF
+                sg += (c ushr 8) and 0xFF
+                sb += c and 0xFF
+                cnt++
+            }
+        }
+        val mr = max(1.0, sr / max(1, cnt))
+        val mg = max(1.0, sg / max(1, cnt))
+        val mb = max(1.0, sb / max(1, cnt))
+        val mean = (mr + mg + mb) / 3.0
+        val gr = (mean / mr).toFloat()
+        val gg = (mean / mg).toFloat()
+        val gb = (mean / mb).toFloat()
+
+        val raw = FloatArray(n)
+        for (i in 0 until n) {
+            val c = small[i]
+            val r = min(255f, ((c ushr 16) and 0xFF) * gr)
+            val g = min(255f, ((c ushr 8) and 0xFF) * gg)
+            val b = min(255f, (c and 0xFF) * gb)
+            val lum = 0.299f * r + 0.587f * g + 0.114f * b
+            val chroma = max(r, max(g, b)) - min(r, min(g, b))
+            raw[i] = lum - 1.6f * chroma
+        }
+        val threshold = otsuThreshold(raw) ?: raw.average().toFloat()
+        val blurred = FloatArray(n)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var s = 0f
+                for (dy in -1..1) {
+                    val row = (y + dy).coerceIn(0, h - 1) * w
+                    for (dx in -1..1) s += raw[row + (x + dx).coerceIn(0, w - 1)]
+                }
+                blurred[y * w + x] = s / 9f
+            }
+        }
+        return Scene(w, h, blurred, threshold, max(4f, max(w, h) * 0.018f))
+    }
+
+    private fun luma(c: Int): Int =
+        (((c ushr 16) and 0xFF) * 299 + ((c ushr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
+
+    /** Strongest straight lines as (normal angle in degrees 0..179, signed distance from origin). */
+    private fun findLines(s: Scene): List<Pair<Int, Int>> {
+        val w = s.w
+        val h = s.h
+        val p = s.paper
+        val gx = FloatArray(w * h)
+        val gy = FloatArray(w * h)
+        val mag = FloatArray(w * h)
+        for (y in 0 until h) {
+            val ym = (y - 1).coerceAtLeast(0) * w
+            val y0 = y * w
+            val yp = (y + 1).coerceAtMost(h - 1) * w
+            for (x in 0 until w) {
+                val xm = (x - 1).coerceAtLeast(0)
+                val xp = (x + 1).coerceAtMost(w - 1)
+                val dx = (p[ym + xp] - p[ym + xm]) + 2f * (p[y0 + xp] - p[y0 + xm]) + (p[yp + xp] - p[yp + xm])
+                val dy = (p[yp + xm] - p[ym + xm]) + 2f * (p[yp + x] - p[ym + x]) + (p[yp + xp] - p[ym + xp])
+                gx[y0 + x] = dx
+                gy[y0 + x] = dy
+                mag[y0 + x] = hypot(dx, dy)
+            }
+        }
+        val sorted = mag.copyOf().also { it.sort() }
+        val threshold = max(40f, sorted[((sorted.size - 1) * 0.88f).toInt()])
+
+        val diag = ceil(hypot(w.toFloat(), h.toFloat())).toInt() + 1
+        val stride = 2 * diag + 1
+        val cosT = FloatArray(180) { cos(it * PI / 180.0).toFloat() }
+        val sinT = FloatArray(180) { sin(it * PI / 180.0).toFloat() }
+        val acc = FloatArray(180 * stride)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val i = y * w + x
+                val m = mag[i]
+                if (m <= threshold) continue
+                val angle = Math.toDegrees(atan2(gy[i], gx[i]).toDouble()).roundToInt()
+                val vote = min(m, 255f)
+                for (dt in -VOTE_SPREAD..VOTE_SPREAD) {
+                    val th = ((angle + dt) % 180 + 180) % 180
+                    val rho = (x * cosT[th] + y * sinT[th]).roundToInt() + diag
+                    acc[th * stride + rho] += vote
+                }
+            }
         }
 
-        val candidates = ArrayList<NormalizedQuad>(3)
-        paperMaskCandidate(lum, chroma, w, h)?.let { candidates += it }
-        contrastMaskCandidate(small, lum, w, h)?.let { candidates += it }
-        detectByEdgeProjection(sobel(lum, w, h), w, h)?.let { candidates += it }
+        val lines = ArrayList<Pair<Int, Int>>(MAX_LINES)
+        repeat(MAX_LINES) {
+            var best = 0
+            for (i in acc.indices) if (acc[i] > acc[best]) best = i
+            if (acc[best] <= 0f) return lines
+            val th = best / stride
+            val rho = best % stride
+            lines += th to (rho - diag)
+            for (d in -PEAK_THETA..PEAK_THETA) {
+                val raw = th + d
+                // theta and theta + 180 describe the same line with the distance negated
+                val (tt, rr) = if (raw < 0 || raw >= 180) ((raw + 180) % 180) to (2 * diag - rho) else raw to rho
+                for (r in max(0, rr - PEAK_RHO)..min(stride - 1, rr + PEAK_RHO)) acc[tt * stride + r] = 0f
+            }
+        }
+        return lines
+    }
 
-        return candidates.map { it to quadEdgeScore(it, lum, chroma, w, h) }
+    /**
+     * Edge evidence sampled once along a whole line (1 px steps), stored as prefix sums so any
+     * side of a candidate sheet is scored in O(1). Frame lines carry no evidence of their own;
+     * they only cost where the paper does not actually reach the frame.
+     */
+    private class EdgeProfile(s: Scene, val theta: Int, val rho: Float, val frame: Boolean) {
+        val nx = cos(theta * PI / 180.0).toFloat()
+        val ny = sin(theta * PI / 180.0).toFloat()
+        private val dx = -ny
+        private val dy = nx
+        private val reach = ceil(hypot(s.w.toFloat(), s.h.toFloat())).toInt() + 2
+        private val size = 2 * reach + 1
+        private val visible = IntArray(size + 1)
+        private val supportPos = IntArray(size + 1)
+        private val supportNeg = IntArray(size + 1)
+        private val blockedPos = IntArray(size + 1)
+        private val blockedNeg = IntArray(size + 1)
+        private val frameMiss = IntArray(size + 1)
+
+        init {
+            val off = s.offset
+            // Frame lines: which side faces the image
+            val inward = if ((s.w - 1) / 2f * nx + (s.h - 1) / 2f * ny - rho > 0f) 1f else -1f
+            for (i in 0 until size) {
+                val t = (i - reach).toFloat()
+                val px = nx * rho + t * dx
+                val py = ny * rho + t * dy
+                var vis = 0
+                var sp = 0
+                var sn = 0
+                var bp = 0
+                var bn = 0
+                var miss = 0
+                if (s.inFrame(px, py)) {
+                    if (frame) {
+                        if (s.at(px + inward * nx * off, py + inward * ny * off) < s.paperThreshold) miss = 1
+                    } else {
+                        val ax = px + nx * off
+                        val ay = py + ny * off
+                        val bx = px - nx * off
+                        val by = py - ny * off
+                        if (s.inFrame(ax, ay) && s.inFrame(bx, by)) {
+                            vis = 1
+                            val vp = s.at(ax, ay)
+                            val vn = s.at(bx, by)
+                            val c = vp - vn
+                            if (c > EDGE_STEP) {
+                                if (farClear(s, px, py, -1f, vp)) sp = 1 else bp = 1
+                            } else if (-c > EDGE_STEP) {
+                                if (farClear(s, px, py, 1f, vn)) sn = 1 else bn = 1
+                            }
+                        }
+                    }
+                }
+                visible[i + 1] = visible[i] + vis
+                supportPos[i + 1] = supportPos[i] + sp
+                supportNeg[i + 1] = supportNeg[i] + sn
+                blockedPos[i + 1] = blockedPos[i] + bp
+                blockedNeg[i + 1] = blockedNeg[i] + bn
+                frameMiss[i + 1] = frameMiss[i] + miss
+            }
+        }
+
+        /** True when the outside (direction [sign] along the normal) stays darker than [inside]. */
+        private fun farClear(s: Scene, px: Float, py: Float, sign: Float, inside: Float): Boolean {
+            val limit = inside - max(30f, 0.25f * abs(inside))
+            for (k in 2..FAR_STEPS) {
+                val qx = px + sign * nx * s.offset * k
+                val qy = py + sign * ny * s.offset * k
+                if (!s.inFrame(qx, qy)) return true
+                if (s.at(qx, qy) > limit) return false
+            }
+            return true
+        }
+
+        /** Position of a point along this line. */
+        fun along(x: Float, y: Float) = x * dx + y * dy
+
+        /** Which side of the line a point lies on (> 0: the +normal side). */
+        fun side(x: Float, y: Float) = x * nx + y * ny - rho
+
+        /**
+         * (visible, supported, blocked) sample counts between positions [a] and [b] for a sheet
+         * lying on the +normal side when [insidePositive]; frame lines report misses as visible.
+         */
+        fun evaluate(a: Float, b: Float, insidePositive: Boolean, out: IntArray) {
+            var i0 = (min(a, b).roundToInt() + reach).coerceIn(0, size - 1)
+            var i1 = (max(a, b).roundToInt() + reach).coerceIn(0, size - 1)
+            val trim = ((i1 - i0) * END_TRIM).toInt()
+            i0 += trim
+            i1 -= trim
+            out[1] = 0
+            out[2] = 0
+            when {
+                i1 <= i0 -> out[0] = 0
+                frame -> out[0] = frameMiss[i1] - frameMiss[i0]
+                else -> {
+                    out[0] = visible[i1] - visible[i0]
+                    out[1] = if (insidePositive) supportPos[i1] - supportPos[i0] else supportNeg[i1] - supportNeg[i0]
+                    out[2] = if (insidePositive) blockedPos[i1] - blockedPos[i0] else blockedNeg[i1] - blockedNeg[i0]
+                }
+            }
+        }
+    }
+
+    private fun angleGap(a: Int, b: Int): Int {
+        val d = abs(a - b) % 180
+        return min(d, 180 - d)
+    }
+
+    private fun searchQuads(s: Scene, profiles: List<EdgeProfile>, limit: Int): List<Candidate> {
+        val w = s.w
+        val h = s.h
+        val n = profiles.size
+        val pairs = ArrayList<IntArray>()
+        for (i in 0 until n) {
+            for (j in i + 1 until n) {
+                if (angleGap(profiles[i].theta, profiles[j].theta) < PARALLEL_DEG) pairs += intArrayOf(i, j)
+            }
+        }
+        val minSide = max(w, h) * 0.1f
+        val minSupport = max(w, h) * MIN_TOTAL_SUPPORT
+        val xs = FloatArray(4)
+        val ys = FloatArray(4)
+        val sides = arrayOfNulls<EdgeProfile>(4)
+        val counts = IntArray(3)
+        val kept = ArrayList<Pair<Float, FloatArray>>()
+
+        for (p1 in pairs.indices) {
+            val a = pairs[p1][0]
+            val b = pairs[p1][1]
+            for (p2 in p1 + 1 until pairs.size) {
+                val c = pairs[p2][0]
+                val d = pairs[p2][1]
+                if (c == a || c == b || d == a || d == b) continue
+                val gap = angleGap(profiles[a].theta, profiles[c].theta)
+                if (gap < MIN_CORNER_DEG || gap > MAX_CORNER_DEG) continue
+                sides[0] = profiles[a]
+                sides[1] = profiles[c]
+                sides[2] = profiles[b]
+                sides[3] = profiles[d]
+                if (!corners(sides, xs, ys, w, h) || !isConvex(xs, ys)) continue
+                if (clampedArea(xs, ys, w, h) < 0.15f * w * h) continue
+                val cx = xs.average().toFloat()
+                val cy = ys.average().toFloat()
+                var score = 0f
+                var support = 0
+                var ok = true
+                // Side k + 1 runs from corner k to corner k + 1
+                for (k in 0 until 4) {
+                    val line = sides[(k + 1) % 4]!!
+                    val k2 = (k + 1) % 4
+                    line.evaluate(line.along(xs[k], ys[k]), line.along(xs[k2], ys[k2]), line.side(cx, cy) > 0f, counts)
+                    val vis = counts[0]
+                    val sup = counts[1]
+                    val blocked = counts[2]
+                    if (line.frame) {
+                        score -= vis
+                    } else {
+                        if (vis >= minSide && sup + blocked < MIN_SIDE_SUPPORT * vis) {
+                            ok = false
+                            break
+                        }
+                        score += sup - (vis - sup - blocked)
+                        support += sup
+                    }
+                }
+                if (!ok || support < minSupport) continue
+                insertTop(
+                    kept, score,
+                    floatArrayOf(xs[0], ys[0], xs[1], ys[1], xs[2], ys[2], xs[3], ys[3], support.toFloat()),
+                    limit * 4
+                )
+            }
+        }
+
+        val result = ArrayList<Candidate>(limit)
+        for ((score, c) in kept) {
+            val quad = toQuad(c, w, h) ?: continue
+            result += Candidate(quad, score, c[8].toInt())
+            if (result.size >= limit) break
+        }
+        return result
+    }
+
+    /** Corner k joins side k and side k + 1; false when two sides are parallel or a corner is far off-frame. */
+    private fun corners(sides: Array<EdgeProfile?>, xs: FloatArray, ys: FloatArray, w: Int, h: Int): Boolean {
+        for (k in 0 until 4) {
+            val l1 = sides[k]!!
+            val l2 = sides[(k + 1) % 4]!!
+            val det = l1.nx * l2.ny - l1.ny * l2.nx
+            if (abs(det) < 1e-6f) return false
+            val x = (l1.rho * l2.ny - l2.rho * l1.ny) / det
+            val y = (l1.nx * l2.rho - l2.nx * l1.rho) / det
+            if (x < -0.3f * w || x > 1.3f * w || y < -0.3f * h || y > 1.3f * h) return false
+            xs[k] = x
+            ys[k] = y
+        }
+        return true
+    }
+
+    private fun insertTop(kept: MutableList<Pair<Float, FloatArray>>, score: Float, corners: FloatArray, cap: Int) {
+        if (kept.size >= cap && score <= kept.last().first) return
+        var at = kept.size
+        while (at > 0 && kept[at - 1].first < score) at--
+        kept.add(at, score to corners)
+        if (kept.size > cap) kept.removeAt(kept.lastIndex)
+    }
+
+    private fun isConvex(xs: FloatArray, ys: FloatArray): Boolean {
+        var pos = 0
+        var neg = 0
+        for (k in 0 until 4) {
+            val k1 = (k + 1) % 4
+            val k2 = (k + 2) % 4
+            val cr = (xs[k1] - xs[k]) * (ys[k2] - ys[k1]) - (ys[k1] - ys[k]) * (xs[k2] - xs[k1])
+            if (cr > 0f) pos++ else if (cr < 0f) neg++
+        }
+        return pos == 4 || neg == 4
+    }
+
+    private fun clampedArea(xs: FloatArray, ys: FloatArray, w: Int, h: Int): Float {
+        var a2 = 0f
+        for (k in 0 until 4) {
+            val k1 = (k + 1) % 4
+            val x0 = xs[k].coerceIn(0f, w - 1f)
+            val y0 = ys[k].coerceIn(0f, h - 1f)
+            val x1 = xs[k1].coerceIn(0f, w - 1f)
+            val y1 = ys[k1].coerceIn(0f, h - 1f)
+            a2 += x0 * y1 - x1 * y0
+        }
+        return abs(a2) * 0.5f
+    }
+
+    /** Clamps corners into the frame, orders them clockwise from top-left and validates. */
+    private fun toQuad(c: FloatArray, w: Int, h: Int): NormalizedQuad? {
+        val px = FloatArray(4) { (c[2 * it] / (w - 1)).coerceIn(0f, 1f) }
+        val py = FloatArray(4) { (c[2 * it + 1] / (h - 1)).coerceIn(0f, 1f) }
+        var a2 = 0f
+        for (k in 0 until 4) a2 += px[k] * py[(k + 1) % 4] - px[(k + 1) % 4] * py[k]
+        // Screen space (+y down): positive signed area means clockwise
+        val order = if (a2 >= 0f) intArrayOf(0, 1, 2, 3) else intArrayOf(0, 3, 2, 1)
+        var first = 0
+        for (k in 1 until 4) if (px[order[k]] + py[order[k]] < px[order[first]] + py[order[first]]) first = k
+        val o = IntArray(4) { order[(first + it) % 4] }
+        val quad = NormalizedQuad(
+            topLeftX = px[o[0]], topLeftY = py[o[0]],
+            topRightX = px[o[1]], topRightY = py[o[1]],
+            bottomRightX = px[o[2]], bottomRightY = py[o[2]],
+            bottomLeftX = px[o[3]], bottomLeftY = py[o[3]]
+        )
+        return if (isValidDocumentQuad(quad, maxArea = 0.99f)) quad else null
+    }
+
+    /**
+     * Clockwise tilt of a detected sheet in degrees (-45..45) in a [width] x [height] image,
+     * averaged over its four sides (the vertical sides count as turned by 90 degrees).
+     */
+    fun tiltDegrees(quad: NormalizedQuad, width: Int, height: Int): Float {
+        val xs = floatArrayOf(quad.topLeftX, quad.topRightX, quad.bottomRightX, quad.bottomLeftX)
+        val ys = floatArrayOf(quad.topLeftY, quad.topRightY, quad.bottomRightY, quad.bottomLeftY)
+        var sx = 0.0
+        var sy = 0.0
+        for (k in 0 until 4) {
+            val dx = ((xs[(k + 1) % 4] - xs[k]) * width).toDouble()
+            val dy = ((ys[(k + 1) % 4] - ys[k]) * height).toDouble()
+            // Side k turned back by k x 90 degrees points along +x for an untilted sheet
+            val (ux, uy) = when (k) {
+                0 -> dx to dy
+                1 -> dy to -dx
+                2 -> -dx to -dy
+                else -> -dy to dx
+            }
+            val len = hypot(ux, uy)
+            if (len < 1e-9) continue
+            sx += ux / len
+            sy += uy / len
+        }
+        if (sx == 0.0 && sy == 0.0) return 0f
+        val deg = Math.toDegrees(atan2(sy, sx)).toFloat()
+        return ((deg + 45f) % 90f + 90f) % 90f - 45f
     }
 
     /** Box-averages [src] (sw x sh ARGB) down to dw x dh (pure, unit-tested via [detect]). */
@@ -288,79 +608,6 @@ object AutoDocumentDetector {
             }
         }
         return out
-    }
-
-    /**
-     * Median inside/outside brightness step along the quad's edges, skipping edges that run along
-     * the image frame (paper extending past the photo). Null when every edge is on the frame.
-     */
-    internal fun quadEdgeScore(quad: NormalizedQuad, lum: FloatArray, chroma: FloatArray, w: Int, h: Int): EdgeScore? {
-        val maxX = (w - 1).toFloat()
-        val maxY = (h - 1).toFloat()
-        val xs = floatArrayOf(quad.topLeftX * maxX, quad.topRightX * maxX, quad.bottomRightX * maxX, quad.bottomLeftX * maxX)
-        val ys = floatArrayOf(quad.topLeftY * maxY, quad.topRightY * maxY, quad.bottomRightY * maxY, quad.bottomLeftY * maxY)
-        val cx = xs.average().toFloat()
-        val cy = ys.average().toFloat()
-        val offset = max(4f, max(w, h) * 0.018f)
-        val frame = 2.5f
-        var sum = 0f
-        var weakest = Float.MAX_VALUE
-        var edges = 0
-        val samples = FloatArray(40)
-        for (i in 0 until 4) {
-            val x0 = xs[i]
-            val y0 = ys[i]
-            val x1 = xs[(i + 1) % 4]
-            val y1 = ys[(i + 1) % 4]
-            val onFrame = (x0 < frame && x1 < frame) || (y0 < frame && y1 < frame) ||
-                (x0 > maxX - frame && x1 > maxX - frame) || (y0 > maxY - frame && y1 > maxY - frame)
-            if (onFrame) continue
-            val len = hypot(x1 - x0, y1 - y0)
-            if (len < 1f) continue
-            var nx = (y1 - y0) / len
-            var ny = -(x1 - x0) / len
-            if (((x0 + x1) / 2f - cx) * nx + ((y0 + y1) / 2f - cy) * ny < 0f) {
-                nx = -nx
-                ny = -ny
-            }
-            var n = 0
-            for (k in 0 until 40) {
-                val t = 0.1f + 0.8f * k / 39f
-                val px = x0 + (x1 - x0) * t
-                val py = y0 + (y1 - y0) * t
-                val ox = px + nx * offset
-                val oy = py + ny * offset
-                if (ox < 0f || ox > maxX || oy < 0f || oy > maxY) continue
-                val ix = (px - nx * offset).coerceIn(0f, maxX).toInt()
-                val iy = (py - ny * offset).coerceIn(0f, maxY).toInt()
-                val inside = iy * w + ix
-                val outside = oy.toInt() * w + ox.toInt()
-                samples[n++] = abs(lum[inside] - lum[outside]) + 0.7f * abs(chroma[inside] - chroma[outside])
-            }
-            if (n < 10) continue
-            java.util.Arrays.sort(samples, 0, n)
-            val median = samples[n / 2]
-            sum += median
-            weakest = min(weakest, median)
-            edges++
-        }
-        return if (edges == 0) null else EdgeScore(sum / edges, weakest, edges)
-    }
-
-    /**
-     * Paper is brighter and more neutral than desks, carpets and fabric: Otsu-threshold
-     * (luminance - 1.6 x chroma), close text gaps, open texture specks, then fit the largest blob.
-     */
-    private fun paperMaskCandidate(lum: FloatArray, chroma: FloatArray, w: Int, h: Int): NormalizedQuad? {
-        val score = FloatArray(w * h) { lum[it] - 1.6f * chroma[it] }
-        val threshold = otsuThreshold(score) ?: return null
-        var mask = BooleanArray(w * h) { score[it] > threshold }
-        val r = max(2, (max(w, h) * 0.012f).roundToInt())
-        mask = dilate(mask, w, h, r).let { erode(it, w, h, r) } // closing
-        mask = erode(mask, w, h, r).let { dilate(it, w, h, r) } // opening
-        val component = findLargestComponent(mask, w, h, minFraction = 0.12f, maxFraction = 0.995f) ?: return null
-        // Edge contrast (not area) guards against over-cropping here, so allow sheets that nearly fill the photo
-        return extractQuadFromComponent(component, mask, w, h, maxArea = 0.99f)
     }
 
     internal fun otsuThreshold(values: FloatArray): Float? {
@@ -397,246 +644,5 @@ object AutoDocumentDetector {
             }
         }
         return lo + (bestIdx + 1) * span
-    }
-
-    /** Square-window dilation (separable running count, O(n) per pass). */
-    private fun dilate(mask: BooleanArray, w: Int, h: Int, r: Int): BooleanArray =
-        windowPass(windowPass(mask, w, h, r, horizontal = true, any = true), w, h, r, horizontal = false, any = true)
-
-    private fun erode(mask: BooleanArray, w: Int, h: Int, r: Int): BooleanArray =
-        windowPass(windowPass(mask, w, h, r, horizontal = true, any = false), w, h, r, horizontal = false, any = false)
-
-    private fun windowPass(mask: BooleanArray, w: Int, h: Int, r: Int, horizontal: Boolean, any: Boolean): BooleanArray {
-        val out = BooleanArray(w * h)
-        val lines = if (horizontal) h else w
-        val len = if (horizontal) w else h
-        for (line in 0 until lines) {
-            fun at(i: Int): Boolean {
-                val c = i.coerceIn(0, len - 1) // edge replicate
-                return if (horizontal) mask[line * w + c] else mask[c * w + line]
-            }
-            var count = 0
-            for (i in -r..r) if (at(i)) count++
-            for (i in 0 until len) {
-                val hit = if (any) count > 0 else count == 2 * r + 1
-                if (horizontal) out[line * w + i] = hit else out[i * w + line] = hit
-                if (at(i - r)) count--
-                if (at(i + r + 1)) count++
-            }
-        }
-        return out
-    }
-
-    private fun sobel(lum: FloatArray, w: Int, h: Int): FloatArray {
-        val edges = FloatArray(w * h)
-        for (y in 1 until h - 1) {
-            val rPrev = (y - 1) * w
-            val rCur = y * w
-            val rNext = (y + 1) * w
-            for (x in 1 until w - 1) {
-                val gx = -lum[rPrev + x - 1] + lum[rPrev + x + 1] -
-                    2f * lum[rCur + x - 1] + 2f * lum[rCur + x + 1] -
-                    lum[rNext + x - 1] + lum[rNext + x + 1]
-                val gy = -lum[rPrev + x - 1] - 2f * lum[rPrev + x] - lum[rPrev + x + 1] +
-                    lum[rNext + x - 1] + 2f * lum[rNext + x] + lum[rNext + x + 1]
-                edges[rCur + x] = abs(gx) + abs(gy)
-            }
-        }
-        return edges
-    }
-
-    /** Foreground = pixels whose color differs from the median frame-border color. */
-    private fun contrastMaskCandidate(pixels: IntArray, lum: FloatArray, w: Int, h: Int): NormalizedQuad? {
-        val edges = sobel(lum, w, h)
-
-        // Robust median border background sampling (resists document touching one frame edge)
-        val borderX = max(2, (w * 0.045f).roundToInt())
-        val borderY = max(2, (h * 0.045f).roundToInt())
-
-        val rSamples = ArrayList<Int>(w * 8)
-        val gSamples = ArrayList<Int>(w * 8)
-        val bSamples = ArrayList<Int>(w * 8)
-        for (y in 0 until h) {
-            val inY = y < borderY || y >= h - borderY
-            for (x in 0 until w) {
-                if (inY || x < borderX || x >= w - borderX) {
-                    val c = pixels[y * w + x]
-                    rSamples.add((c ushr 16) and 0xFF)
-                    gSamples.add((c ushr 8) and 0xFF)
-                    bSamples.add(c and 0xFF)
-                }
-            }
-        }
-        val count = rSamples.size
-        if (count == 0) return null
-
-        rSamples.sort()
-        gSamples.sort()
-        bSamples.sort()
-        val mid = count / 2
-        val bgR = rSamples[mid].toFloat()
-        val bgG = gSamples[mid].toFloat()
-        val bgB = bSamples[mid].toFloat()
-        val bgLum = 0.299f * bgR + 0.587f * bgG + 0.114f * bgB
-
-        val borderDists = FloatArray(count)
-        var idxSample = 0
-        for (y in 0 until h) {
-            val inY = y < borderY || y >= h - borderY
-            for (x in 0 until w) {
-                if (inY || x < borderX || x >= w - borderX) {
-                    val c = pixels[y * w + x]
-                    val dr = ((c ushr 16) and 0xFF) - bgR
-                    val dg = ((c ushr 8) and 0xFF) - bgG
-                    val db = (c and 0xFF) - bgB
-                    borderDists[idxSample++] = sqrt(dr * dr + dg * dg + db * db)
-                }
-            }
-        }
-        borderDists.sort()
-        val medianDev = borderDists[count / 2]
-        val colorThreshold = max(28f, medianDev * 2.6f).coerceAtMost(85f)
-
-        val rawMask = BooleanArray(w * h)
-        for (i in 0 until w * h) {
-            val c = pixels[i]
-            val r = ((c ushr 16) and 0xFF).toFloat()
-            val g = ((c ushr 8) and 0xFF).toFloat()
-            val b = (c and 0xFF).toFloat()
-            val dist = sqrt((r - bgR) * (r - bgR) + (g - bgG) * (g - bgG) + (b - bgB) * (b - bgB))
-            val isColorDiff = dist > colorThreshold && (lum[i] >= bgLum - 22f || dist > colorThreshold * 1.25f)
-            val isVeryStrongEdge = edges[i] > 145f && dist > colorThreshold * 0.6f
-            rawMask[i] = isColorDiff || isVeryStrongEdge
-        }
-
-        // 3x3 majority smoothing
-        val cleanMask = BooleanArray(w * h)
-        for (y in 1 until h - 1) {
-            val row = y * w
-            for (x in 1 until w - 1) {
-                var hits = 0
-                for (dy in -1..1) {
-                    val nRow = (y + dy) * w
-                    for (dx in -1..1) {
-                        if (rawMask[nRow + x + dx]) hits++
-                    }
-                }
-                cleanMask[row + x] = hits >= 5
-            }
-        }
-
-        val component = findLargestComponent(cleanMask, w, h, minFraction = 0.14f, maxFraction = 0.92f) ?: return null
-        return extractQuadFromComponent(component, cleanMask, w, h)
-    }
-
-    private fun findLargestComponent(
-        mask: BooleanArray,
-        w: Int,
-        h: Int,
-        minFraction: Float,
-        maxFraction: Float
-    ): IntArray? {
-        val visited = BooleanArray(w * h)
-        val queue = IntArray(w * h)
-        var bestSize = 0
-        var bestComponent: IntArray? = null
-
-        for (startIdx in mask.indices) {
-            if (!mask[startIdx] || visited[startIdx]) continue
-            var head = 0
-            var tail = 0
-            queue[tail++] = startIdx
-            visited[startIdx] = true
-
-            while (head < tail) {
-                val cur = queue[head++]
-                val cx = cur % w
-                val cy = cur / w
-
-                if (cx > 0) {
-                    val n = cur - 1
-                    if (mask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
-                }
-                if (cx < w - 1) {
-                    val n = cur + 1
-                    if (mask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
-                }
-                if (cy > 0) {
-                    val n = cur - w
-                    if (mask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
-                }
-                if (cy < h - 1) {
-                    val n = cur + w
-                    if (mask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
-                }
-            }
-
-            if (tail > bestSize) {
-                bestSize = tail
-                bestComponent = queue.copyOf(tail)
-            }
-        }
-
-        val comp = bestComponent ?: return null
-        val frac = comp.size.toFloat() / (w * h).toFloat()
-        return if (frac in minFraction..maxFraction) comp else null
-    }
-
-    private fun extractQuadFromComponent(
-        component: IntArray,
-        mask: BooleanArray,
-        w: Int,
-        h: Int,
-        maxArea: Float = 0.95f
-    ): NormalizedQuad? {
-        val boundary = ArrayList<Pair<Int, Int>>(component.size / 6 + 16)
-        for (idx in component) {
-            val x = idx % w
-            val y = idx / w
-            val isEdge = x == 0 || x == w - 1 || y == 0 || y == h - 1 ||
-                !mask[idx - 1] || !mask[idx + 1] || !mask[idx - w] || !mask[idx + w]
-            if (isEdge) {
-                boundary.add(x to y)
-            }
-        }
-        return extractQuadFromBoundaryPoints(boundary, w, h, maxArea = maxArea)
-    }
-
-    private fun detectByEdgeProjection(edges: FloatArray, w: Int, h: Int): NormalizedQuad? {
-        val edgeThresh = 95f
-        val rowCounts = IntArray(h)
-        val colCounts = IntArray(w)
-
-        for (y in 2 until h - 2) {
-            val row = y * w
-            for (x in 2 until w - 2) {
-                if (edges[row + x] > edgeThresh) {
-                    rowCounts[y]++
-                    colCounts[x]++
-                }
-            }
-        }
-
-        val minRowHits = max(4, (w * 0.08f).roundToInt())
-        val minColHits = max(4, (h * 0.08f).roundToInt())
-
-        val top = (2 until h - 2).firstOrNull { rowCounts[it] >= minRowHits } ?: return null
-        val bottom = (h - 3 downTo 2).firstOrNull { rowCounts[it] >= minRowHits } ?: return null
-        val left = (2 until w - 2).firstOrNull { colCounts[it] >= minColHits } ?: return null
-        val right = (w - 3 downTo 2).firstOrNull { colCounts[it] >= minColHits } ?: return null
-
-        val maxX = (w - 1).toFloat()
-        val maxY = (h - 1).toFloat()
-        val candidate = NormalizedQuad(
-            topLeftX = (left / maxX).coerceIn(0f, 1f),
-            topLeftY = (top / maxY).coerceIn(0f, 1f),
-            topRightX = (right / maxX).coerceIn(0f, 1f),
-            topRightY = (top / maxY).coerceIn(0f, 1f),
-            bottomRightX = (right / maxX).coerceIn(0f, 1f),
-            bottomRightY = (bottom / maxY).coerceIn(0f, 1f),
-            bottomLeftX = (left / maxX).coerceIn(0f, 1f),
-            bottomLeftY = (bottom / maxY).coerceIn(0f, 1f)
-        )
-        return if (isValidDocumentQuad(candidate)) candidate else null
     }
 }

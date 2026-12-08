@@ -166,25 +166,33 @@ class EngineLogicTest {
     }
 
     @Test
-    fun convexHullDetector_extractsTrapezoidCornersAccuratelyAndRejectsCounterClockwise() {
-        // Perspective trapezoid on a 200x200 frame (narrow top, wide bottom)
-        val corners = listOf(60 to 30, 140 to 30, 180 to 170, 20 to 170)
-        val boundary = mutableListOf<Pair<Int, Int>>()
-        for (i in 0 until 4) {
-            val (x1, y1) = corners[i]
-            val (x2, y2) = corners[(i + 1) % 4]
-            for (s in 0..20) {
-                val t = s / 20f
-                boundary += (x1 + ((x2 - x1) * t).toInt()) to (y1 + ((y2 - y1) * t).toInt())
+    fun lineDetector_findsTrapezoidCornersAndRejectsCounterClockwise() {
+        // Perspective trapezoid (narrow top, wide bottom) of white paper on a dark desk, 400x400
+        val corners = listOf(120.0 to 60.0, 280.0 to 60.0, 360.0 to 340.0, 40.0 to 340.0)
+        fun inside(px: Double, py: Double): Boolean {
+            var hit = false
+            var j = 3
+            for (i in 0 until 4) {
+                val (xi, yi) = corners[i]
+                val (xj, yj) = corners[j]
+                if ((yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) hit = !hit
+                j = i
             }
+            return hit
         }
-        val quad = AutoDocumentDetector.extractQuadFromBoundaryPoints(boundary, w = 200, h = 200, pad = 0f)
+        val rnd = java.util.Random(7)
+        val px = IntArray(400 * 400) { i ->
+            val v = if (inside(i % 400 + 0.5, i / 400 + 0.5)) 225 + rnd.nextInt(8) else 55 + rnd.nextInt(20)
+            (0xFF shl 24) or (v shl 16) or (v shl 8) or (v - 6)
+        }
+        val quad = AutoDocumentDetector.detect(px, 400, 400)
         assertTrue("Expected valid trapezoid quad", quad != null)
-        assertEquals(60f / 199f, quad!!.topLeftX, 0.02f)
-        assertEquals(30f / 199f, quad.topLeftY, 0.02f)
-        assertEquals(140f / 199f, quad.topRightX, 0.02f)
-        assertEquals(180f / 199f, quad.bottomRightX, 0.02f)
-        assertEquals(20f / 199f, quad.bottomLeftX, 0.02f)
+        assertEquals(120f / 399f, quad!!.topLeftX, 0.02f)
+        assertEquals(60f / 399f, quad.topLeftY, 0.02f)
+        assertEquals(280f / 399f, quad.topRightX, 0.02f)
+        assertEquals(360f / 399f, quad.bottomRightX, 0.02f)
+        assertEquals(40f / 399f, quad.bottomLeftX, 0.02f)
+        assertEquals(340f / 399f, quad.bottomLeftY, 0.02f)
 
         // Counter-clockwise (mirrored) quad must now be rejected
         val mirrored = NormalizedQuad(

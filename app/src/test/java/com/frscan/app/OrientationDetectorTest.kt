@@ -104,11 +104,10 @@ class OrientationDetectorTest {
     }
 
     @Test
-    fun flippedPage_isDetectedUpsideDown_andStrong() {
+    fun flippedPage_isDetectedUpsideDown() {
         val result = TextOrientationDetector.analyze(rotate180(syntheticPage()), width, height)
         assertEquals(TextOrientation.UPSIDE_DOWN, result.orientation)
         assertTrue(result.score < -TextOrientationDetector.MIN_SCORE)
-        assertTrue(result.isStrongUpsideDown)
     }
 
     @Test
@@ -116,7 +115,6 @@ class OrientationDetectorTest {
         val result = TextOrientationDetector.analyze(BooleanArray(width * height), width, height)
         assertEquals(TextOrientation.NO_TEXT, result.orientation)
         assertNull(result.ocrBand)
-        assertFalse(result.isStrongUpsideDown)
     }
 
     @Test

@@ -26,6 +26,30 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.7.2",
+            date = "2026-12-08",
+            summaryEn = "Much more accurate automatic cropping, and pages are no longer turned the wrong way.",
+            summaryAr = "قص تلقائي أدق بكثير، والصفحات لم تعد تُقلب في الاتجاه الخطأ.",
+            improvedEn = listOf(
+                "Auto-clean finds the paper by its straight edges, so it no longer runs into other papers, a calculator or the desk",
+                "Tilted pages and pages that run past the edge of the photo are cropped along the paper",
+                "Dark headers and bands printed near the edge of a page are no longer mistaken for the paper edge"
+            ),
+            improvedAr = listOf(
+                "التنظيف التلقائي يحدد الورقة من حوافها المستقيمة، فلم يعد يمتد إلى ورق آخر أو آلة حاسبة أو المكتب",
+                "الصفحات المائلة والصفحات التي تخرج عن حدود الصورة تُقص على حافة الورقة",
+                "العناوين والأشرطة الداكنة المطبوعة قرب حافة الصفحة لم تعد تُحسب على أنها حافة الورقة"
+            ),
+            fixedEn = listOf(
+                "Upright pages could be turned upside down by mistake",
+                "Sideways pages are now only turned when the text can be read, so they never end up upside down"
+            ),
+            fixedAr = listOf(
+                "صفحات معدولة كانت تُقلب رأسًا على عقب بالخطأ",
+                "الصفحات المصورة على جنبها لا تُلف إلا عندما يمكن قراءة النص، فلا تنتهي مقلوبة"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.7.1",
             date = "2026-12-08",
             summaryEn = "Better automatic cropping and pages photographed sideways are turned the right way up.",

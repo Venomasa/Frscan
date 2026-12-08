@@ -23,6 +23,14 @@ enum class TextAxis {
     UNKNOWN
 }
 
+/**
+ * Layout evidence for one page, judged on the detected sheet only ([region] = x0, y0, x1, y1 of
+ * its bounding box in the analysed image, null when no sheet was found and the whole image was
+ * used). [analysis] covers the page as captured, or turned 90 degrees clockwise when [axis] is
+ * VERTICAL; its OCR band is in rows of that (cropped, possibly turned) image.
+ */
+class PageLayout(val region: IntArray?, val axis: TextAxis, val analysis: OrientationAnalysis)
+
 /** A horizontal text band in original (un-deskewed) image rows, [top, bottom). */
 data class TextBand(val top: Int, val bottom: Int)
 
@@ -37,12 +45,6 @@ data class OrientationAnalysis(
     /** Densest window of consecutive text lines, used to crop an OCR verification sample. */
     val ocrBand: TextBand?
 ) {
-    /** Strong enough to act on without OCR confirmation (fallback when OCR is unavailable). */
-    val isStrongUpsideDown: Boolean
-        get() = orientation == TextOrientation.UPSIDE_DOWN &&
-            score <= -TextOrientationDetector.STRONG_SCORE &&
-            agreement >= TextOrientationDetector.STRONG_AGREEMENT &&
-            lineCount >= TextOrientationDetector.STRONG_MIN_LINES
 }
 
 /**
@@ -62,10 +64,6 @@ object TextOrientationDetector {
     const val MIN_LINES = 4
     const val MIN_SCORE = 0.10f
     const val MIN_AGREEMENT = 0.70f
-
-    const val STRONG_SCORE = 0.22f
-    const val STRONG_AGREEMENT = 0.85f
-    const val STRONG_MIN_LINES = 6
 
     private const val INK_RATIO = 0.72f
     private const val MAX_SKEW_DEGREES = 6f
@@ -181,13 +179,22 @@ object TextOrientationDetector {
      * onto rows and onto columns (+-5 degrees of skew); text lines bunch ink up only along
      * their own direction.
      */
-    fun textAxis(ink: BooleanArray, width: Int, height: Int, region: IntArray? = null): TextAxis {
-        val stats = axisStats(ink, width, height, region) ?: return TextAxis.UNKNOWN
+    fun textAxis(ink: BooleanArray, width: Int, height: Int, region: IntArray? = null, tiltDegrees: Float = 0f): TextAxis {
+        val stats = axisStats(ink, width, height, region, tiltDegrees) ?: return TextAxis.UNKNOWN
         return axisFromStats(stats)
     }
 
-    /** Row/column line statistics (see [textAxis]); null when there is too little ink. */
-    fun axisStats(ink: BooleanArray, width: Int, height: Int, region: IntArray? = null): AxisStats? {
+    /**
+     * Row/column line statistics (see [textAxis]); null when there is too little ink. The +-5
+     * degree skew search is centred on [tiltDegrees], the clockwise tilt of the sheet in the photo.
+     */
+    fun axisStats(
+        ink: BooleanArray,
+        width: Int,
+        height: Int,
+        region: IntArray? = null,
+        tiltDegrees: Float = 0f
+    ): AxisStats? {
         require(width > 0 && height > 0 && ink.size >= width * height) { "Invalid ink mask" }
         val rx0 = (region?.get(0) ?: 0).coerceIn(0, width - 1)
         val ry0 = (region?.get(1) ?: 0).coerceIn(0, height - 1)
@@ -234,9 +241,9 @@ object TextOrientationDetector {
         var colL = 0.0
         var a = -5
         while (a <= 5) {
-            val rows = Projection(a.toFloat(), width, height).profile(xs, ys, n, 0, width)
-            // Columns of the page are rows of the page turned 90 degrees
-            val cols = Projection(a.toFloat(), height, width).profile(ys, xs, n, 0, height)
+            val rows = Projection(tiltDegrees + a, width, height).profile(xs, ys, n, 0, width)
+            // Columns of the page are rows of the page turned 90 degrees (where the tilt reverses)
+            val cols = Projection(a - tiltDegrees, height, width).profile(ys, xs, n, 0, height)
             rowC = max(rowC, concentration(rows, n))
             colC = max(colC, concentration(cols, n))
             rowL = max(rowL, lineness(rows, rowWindow))
@@ -314,6 +321,50 @@ object TextOrientationDetector {
                 }
             }
         }
+    }
+
+    /**
+     * Text direction and up/down evidence for a page photo. When a [sheet] was detected only its
+     * bounding box is analysed (desk wood grain and neighbouring papers otherwise add fake text
+     * lines), and the sideways test follows the sheet's tilt.
+     */
+    fun pageLayout(luminance: IntArray, width: Int, height: Int, sheet: NormalizedQuad?): PageLayout {
+        val region = sheet?.let { q ->
+            intArrayOf(
+                (min(q.topLeftX, q.bottomLeftX) * width).toInt().coerceIn(0, width - 1),
+                (min(q.topLeftY, q.topRightY) * height).toInt().coerceIn(0, height - 1),
+                (max(q.topRightX, q.bottomRightX) * width).roundToInt().coerceIn(1, width),
+                (max(q.bottomLeftY, q.bottomRightY) * height).roundToInt().coerceIn(1, height)
+            ).takeIf { it[2] - it[0] >= 32 && it[3] - it[1] >= 32 }
+        }
+        val w = region?.let { it[2] - it[0] } ?: width
+        val h = region?.let { it[3] - it[1] } ?: height
+        val lum = region?.let { cropLuminance(luminance, width, height, it) } ?: luminance
+        val ink = binarize(lum, w, h)
+        val tilt = sheet?.takeIf { region != null }?.let { AutoDocumentDetector.tiltDegrees(it, width, height) } ?: 0f
+        val axis = textAxis(ink, w, h, null, tilt)
+        val analysis = if (axis == TextAxis.VERTICAL) {
+            // Turned 90 degrees clockwise the image is h wide and w tall
+            analyzeLuminance(rotateLuminance90(lum, w, h), h, w)
+        } else {
+            analyze(ink, w, h)
+        }
+        return PageLayout(region, axis, analysis)
+    }
+
+    /**
+     * Copies the [region] (x0, y0, x1, y1, clamped to the image) out of an 8-bit luminance image
+     * so the orientation analysis sees the sheet and not the desk around it.
+     */
+    fun cropLuminance(luminance: IntArray, width: Int, height: Int, region: IntArray): IntArray {
+        val x0 = region[0].coerceIn(0, width - 1)
+        val y0 = region[1].coerceIn(0, height - 1)
+        val x1 = region[2].coerceIn(x0 + 1, width)
+        val y1 = region[3].coerceIn(y0 + 1, height)
+        val cw = x1 - x0
+        val out = IntArray(cw * (y1 - y0))
+        for (y in y0 until y1) System.arraycopy(luminance, y * width + x0, out, (y - y0) * cw, cw)
+        return out
     }
 
     /** Rotates an 8-bit luminance image 90 degrees clockwise; the result is [height] wide. */
@@ -582,22 +633,16 @@ object OcrOrientationRule {
 
     /**
      * For a page whose text runs vertically: returns 90 or 270 (clockwise turn that makes it
-     * upright) or 0 when the evidence is too weak to act on. [confidence90] / [confidence270] are
-     * OCR confidences of the sample turned each way (null when OCR is unavailable); [layoutScore]
-     * is the ascender-asymmetry score of the page turned 90 degrees (> 0 means 90 is upright).
+     * upright) or 0 when OCR is unavailable or reads both ways about equally. [confidence90] /
+     * [confidence270] are OCR confidences of the sample turned each way. The ascender layout
+     * score is not used here: on table-heavy pages it often points the wrong way, and a wrong
+     * guess leaves the page upside down.
      */
-    fun chooseSideways(confidence90: Int?, confidence270: Int?, layoutScore: Float): Int {
-        if (confidence90 != null && confidence270 != null) {
-            val best = max(confidence90, confidence270)
-            if (best >= MIN_SIDEWAYS_CONFIDENCE && abs(confidence90 - confidence270) >= MIN_SIDEWAYS_GAIN) {
-                return if (confidence90 >= confidence270) 90 else 270
-            }
-        }
-        return when {
-            layoutScore >= TextOrientationDetector.MIN_SCORE -> 90
-            layoutScore <= -TextOrientationDetector.MIN_SCORE -> 270
-            else -> 0
-        }
+    fun chooseSideways(confidence90: Int?, confidence270: Int?): Int {
+        if (confidence90 == null || confidence270 == null) return 0
+        val best = max(confidence90, confidence270)
+        if (best < MIN_SIDEWAYS_CONFIDENCE || abs(confidence90 - confidence270) < MIN_SIDEWAYS_GAIN) return 0
+        return if (confidence90 >= confidence270) 90 else 270
     }
 
     /** True when the 180-degree rotated sample reads clearly better than the page as captured. */
