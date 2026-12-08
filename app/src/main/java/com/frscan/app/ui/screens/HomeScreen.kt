@@ -127,6 +127,7 @@ import com.frscan.app.ui.components.ExportSheet
 import com.frscan.app.ui.components.FallbackCaptureDialog
 import com.frscan.app.ui.components.IdCardFlowSheet
 import com.frscan.app.ui.components.ImportCleanChoiceSheet
+import com.frscan.app.ui.components.PdfPasswordDialog
 import com.frscan.app.ui.components.ProcessingOverlay
 import com.frscan.app.ui.viewmodel.HomeEvent
 import com.frscan.app.ui.viewmodel.HomeViewModel
@@ -183,6 +184,9 @@ fun HomeScreen(
     // Photos waiting for the Auto-clean / As-is choice ("\n"-joined URIs, survives rotation)
     var pendingCleanUris by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCleanLockPortrait by rememberSaveable { mutableStateOf(false) }
+    // Protected PDF waiting for its password (the password itself is never saved)
+    var pendingPasswordPdfUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingPasswordWrong by rememberSaveable { mutableStateOf(false) }
     var importMenuExpanded by remember { mutableStateOf(false) }
 
     var showIdCardSheet by rememberSaveable { mutableStateOf(false) }
@@ -380,6 +384,10 @@ fun HomeScreen(
                 HomeEvent.ClearIdCardInputs -> {
                     idFrontUriStr = null
                     idBackUriStr = null
+                }
+                is HomeEvent.PdfPasswordRequired -> {
+                    pendingPasswordWrong = event.wrongPassword
+                    pendingPasswordPdfUri = event.uri.toString()
                 }
             }
         }
@@ -870,6 +878,19 @@ fun HomeScreen(
                     Text(stringResource(R.string.cancel))
                 }
             }
+        )
+    }
+
+    pendingPasswordPdfUri?.let { uriStr ->
+        PdfPasswordDialog(
+            wrongPassword = pendingPasswordWrong,
+            onSubmit = { password ->
+                pendingPasswordPdfUri = null
+                runCatching { Uri.parse(uriStr) }.getOrNull()?.let { uri ->
+                    viewModel.importPdfDocument(uri, password)
+                }
+            },
+            onDismiss = { pendingPasswordPdfUri = null }
         )
     }
 

@@ -156,7 +156,7 @@
     <string name="import_pdf_file">Import PDF File</string>
     <string name="pdf_import_failed">Could not read this PDF file.</string>
     <!-- Only shown when a PDF exceeds the 50-page cap, so the count is always 50 -->
-    <string name="pdf_import_truncated" tools:ignore="PluralsCandidate">Imported the first %1$d of %2$d pages (50-page limit).</string>
+    <string name="pdf_import_truncated" tools:ignore="PluralsCandidate">Imported the first %1$d of %2$d pages (200-page limit or not enough free storage).</string>
     <string name="merge_with">Merge with…</string>
     <string name="merge_documents_title">Merge Documents</string>
     <string name="merge_select_hint">Select one or more documents to append after \"%s\":</string>
@@ -260,7 +260,7 @@
     <!-- Error feedback -->
     <string name="edit_failed">Could not apply this change. The page was not modified.</string>
     <string name="redact_failed">Redaction failed and the page was not changed. Do not share it until redaction succeeds.</string>
-    <string name="pdf_import_password">This PDF is password-protected. Remove the password and try again.</string>
+    <string name="pdf_import_password">This PDF is protected. Enter its password to open it. Frscan keeps an unlocked copy only inside the app so you can edit and share it.</string>
     <string name="add_pages_failed">Could not add the selected pages.</string>
     <string name="biometric_lock_disabled_no_security">App lock was turned off because this device no longer has a screen lock.</string>
 
@@ -309,4 +309,21 @@
     <string name="import_mode_clean">Always auto-clean</string>
     <string name="import_mode_as_is">Always import as-is</string>
     <string name="import_mode_desc">Applies to photos from the gallery, the direct camera and other apps. Smart scanner pages are already cleaned by the scanner.</string>
+    <!-- Protected PDFs (v1.6.1) -->
+    <string name="pdf_password_title">Password required</string>
+    <string name="pdf_password_label">PDF password</string>
+    <string name="pdf_password_wrong">Wrong password. Try again.</string>
+    <string name="pdf_password_open">Open</string>
+    <string name="pdf_password_show">Show password</string>
+    <string name="pdf_password_hide">Hide password</string>
+    <!-- Kept auto-clean originals (v1.6.1) -->
+    <string name="remove_kept_originals">Remove kept original photos</string>
+    <string name="remove_kept_originals_value">%s used by Undo auto-clean</string>
+    <string name="remove_kept_originals_title">Remove kept original photos?</string>
+    <string name="remove_kept_originals_message">This frees %s. Your pages stay exactly as they are, but Undo auto-clean will no longer be available for them. This cannot be undone.</string>
+    <string name="remove_kept_originals_confirm">Remove</string>
+    <plurals name="kept_originals_removed">
+        <item quantity="one">Removed %d original photo</item>
+        <item quantity="other">Removed %d original photos</item>
+    </plurals>
 </resources>

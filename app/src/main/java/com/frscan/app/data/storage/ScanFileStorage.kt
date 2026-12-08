@@ -38,7 +38,9 @@ data class PageFileSet(
 
 data class StorageStats(
     val documentsBytes: Long,
-    val cacheBytes: Long
+    val cacheBytes: Long,
+    /** Original photos kept by Auto-clean for Undo (part of [documentsBytes]). */
+    val keptOriginalsBytes: Long = 0L
 )
 
 class ScanFileStorage(private val context: Context) {
@@ -697,8 +699,13 @@ class ScanFileStorage(private val context: Context) {
         val docsBytes = directorySize(scansRoot)
         val cacheBytes = directorySize(exportsCacheDir) +
             directorySize(cameraTempDir) +
-            directorySize(coilCacheDir)
-        StorageStats(documentsBytes = docsBytes, cacheBytes = cacheBytes)
+            directorySize(coilCacheDir) +
+            directorySize(progressDir)
+        var keptBytes = 0L
+        scansRoot.walkTopDown().forEach {
+            if (it.isFile && it.name.startsWith("src_") && it.name.endsWith(".jpg")) keptBytes += it.length()
+        }
+        StorageStats(documentsBytes = docsBytes, cacheBytes = cacheBytes, keptOriginalsBytes = keptBytes)
     }
 
     private fun directorySize(dir: File): Long {

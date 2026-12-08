@@ -303,7 +303,7 @@ class PdfExportEngine(
                 val file = File(path)
                 if (!file.isFile) return@runCatching null
                 PdfDocumentReader(FilePdfSource(file)).also {
-                    if (it.isEncrypted || it.pages.isEmpty()) {
+                    if (it.needsPassword || it.pages.isEmpty()) {
                         it.close()
                         return@runCatching null
                     }

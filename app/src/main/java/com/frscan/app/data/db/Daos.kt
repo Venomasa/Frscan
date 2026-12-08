@@ -128,6 +128,12 @@ interface PageDao {
     @Query("SELECT DISTINCT pdfSourcePath FROM pages WHERE pdfSourcePath IS NOT NULL")
     suspend fun getReferencedPdfSources(): List<String>
 
+    @Query("SELECT sourcePath FROM pages WHERE sourcePath IS NOT NULL")
+    suspend fun getKeptSourcePaths(): List<String>
+
+    @Query("UPDATE pages SET sourcePath = NULL WHERE sourcePath IS NOT NULL")
+    suspend fun clearAllSourcePaths(): Int
+
     @Query("DELETE FROM pages WHERE id = :pageId")
     suspend fun deleteById(pageId: Long)
 

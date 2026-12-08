@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
-    <img src="https://img.shields.io/badge/Download-APK%2011.28%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Download-APK%2011.30%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.6.0-0F172A?style=flat-square" alt="Version 1.6.0" />
+  <img src="https://img.shields.io/badge/Version-1.6.1-0F172A?style=flat-square" alt="Version 1.6.1" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -52,7 +52,7 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/pdf-import.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Import Existing PDFs</strong></td>
-    <td>Opens existing PDFs locally to reorder, merge, compress, watermark, or remove pages without external tools. Untouched pages are exported as the original PDF pages, so text and vector drawings (including SVG artwork) stay sharp. Open PDFs straight from a file manager too.</td>
+    <td>Opens existing PDFs locally to reorder, merge, compress, watermark, or remove pages without external tools. Untouched pages are exported as the original PDF pages, so text and vector drawings (including SVG artwork) stay sharp. Password-protected PDFs open after entering the password once, and imports handle up to 200 pages with a free-storage guard. Open PDFs straight from a file manager too.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/share-in.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>System Share Target</strong></td>
@@ -122,7 +122,7 @@ cd Frscan
 #    frscan.signing.storePassword=...
 #    frscan.signing.keyAlias=...
 #    frscan.signing.keyPassword=...
-gradle testDebugUnitTest assembleRelease
+gradle testDebugUnitTest lintDebug assembleRelease
 ```
 
 Without the `frscan.signing.*` keys, the release build is signed with the local debug keystore (`~/.android/debug.keystore`). The release APK is generated at `app/build/outputs/apk/release/app-release.apk`.

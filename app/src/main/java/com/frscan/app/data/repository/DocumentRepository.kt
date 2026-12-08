@@ -211,9 +211,10 @@ class DocumentRepository(
         pdfImportEngine: PdfImportEngine,
         pdfUri: Uri,
         folderId: Long? = null,
-        progress: ImportProgressListener? = null
+        progress: ImportProgressListener? = null,
+        password: String? = null
     ): PdfImportSummary? = withContext(Dispatchers.IO) {
-        val imported = pdfImportEngine.renderPdfPages(pdfUri, progress) ?: return@withContext null
+        val imported = pdfImportEngine.renderPdfPages(pdfUri, progress, password) ?: return@withContext null
         val now = System.currentTimeMillis()
         val docId = documentDao.insert(
             DocumentEntity(
@@ -756,6 +757,20 @@ class DocumentRepository(
     suspend fun getStorageStats(): StorageStats = storage.calculateStorageStats()
 
     suspend fun clearTempCache() = storage.clearAllTempCache()
+
+    /**
+     * Frees the space used by the original photos kept for Undo auto-clean. The pages stay as
+     * they are; only the Undo option goes away. Returns how many photos were removed.
+     */
+    suspend fun removeKeptOriginals(): Int = withContext(Dispatchers.IO) {
+        val paths = db.withTransaction {
+            val kept = pageDao.getKeptSourcePaths()
+            pageDao.clearAllSourcePaths()
+            kept
+        }
+        paths.forEach { storage.deleteSourceFile(it) }
+        paths.size
+    }
 
     /** Removes the small preview images of a finished import animation. */
     suspend fun clearProgressPreviews() = withContext(NonCancellable + Dispatchers.IO) {

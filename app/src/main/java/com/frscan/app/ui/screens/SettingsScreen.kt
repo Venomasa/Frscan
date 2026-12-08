@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.HideImage
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Sync
@@ -96,7 +97,7 @@ import com.frscan.app.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
 
 /** Which choice dialog is open (one at a time). */
-private enum class SettingsDialog { LANGUAGE, THEME, SCANNER_MODE, IMPORT_MODE, PAGE_SIZE, LICENSES }
+private enum class SettingsDialog { LANGUAGE, THEME, SCANNER_MODE, IMPORT_MODE, PAGE_SIZE, LICENSES, REMOVE_ORIGINALS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -297,6 +298,18 @@ fun SettingsScreen(
                     title = stringResource(R.string.storage_documents_label),
                     value = PdfExportEngine.formatBytes(storageStats.documentsBytes)
                 )
+                if (storageStats.keptOriginalsBytes > 0L) {
+                    RowDivider()
+                    SettingsRow(
+                        icon = Icons.Default.HideImage,
+                        title = stringResource(R.string.remove_kept_originals),
+                        subtitle = stringResource(
+                            R.string.remove_kept_originals_value,
+                            PdfExportEngine.formatBytes(storageStats.keptOriginalsBytes)
+                        ),
+                        onClick = { openDialog = SettingsDialog.REMOVE_ORIGINALS }
+                    )
+                }
                 RowDivider()
                 SettingsRow(
                     icon = Icons.Default.CleaningServices,
@@ -428,6 +441,34 @@ fun SettingsScreen(
             onDismiss = { openDialog = null }
         )
         SettingsDialog.LICENSES -> OpenSourceLicensesDialog(onDismiss = { openDialog = null })
+        SettingsDialog.REMOVE_ORIGINALS -> AlertDialog(
+            onDismissRequest = { openDialog = null },
+            icon = { Icon(Icons.Default.HideImage, contentDescription = null) },
+            title = { Text(stringResource(R.string.remove_kept_originals_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.remove_kept_originals_message,
+                        PdfExportEngine.formatBytes(storageStats.keptOriginalsBytes)
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    openDialog = null
+                    viewModel.removeKeptOriginals { removed ->
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                context.resources.getQuantityString(R.plurals.kept_originals_removed, removed, removed)
+                            )
+                        }
+                    }
+                }) { Text(stringResource(R.string.remove_kept_originals_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { openDialog = null }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
         null -> Unit
     }
 }

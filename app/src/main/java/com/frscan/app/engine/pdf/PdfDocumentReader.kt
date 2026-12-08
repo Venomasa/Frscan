@@ -19,10 +19,14 @@ data class PdfPageInfo(
 /**
  * Reads the object structure of an existing PDF: classic xref tables, cross-reference streams
  * (PDF 1.5) with PNG predictors, object streams, incremental updates (/Prev) and a full-scan
- * repair fallback for damaged cross-reference data. Encrypted documents are detected but not
- * decoded ([isEncrypted]); callers must fall back to raster export for them.
+ * repair fallback for damaged cross-reference data. Encrypted documents (Standard security
+ * handler) are decrypted transparently when [password] (or the empty user password) opens them;
+ * otherwise [needsPassword] is true and strings/streams stay unreadable.
  */
-class PdfDocumentReader(private val src: PdfByteSource) : Closeable {
+class PdfDocumentReader(
+    private val src: PdfByteSource,
+    private val password: String? = null
+) : Closeable {
 
     private sealed interface XrefEntry
     private data class InFile(val offset: Long, val gen: Int) : XrefEntry
@@ -34,8 +38,13 @@ class PdfDocumentReader(private val src: PdfByteSource) : Closeable {
     private var trailer: PdfDict = PdfDict(emptyMap())
     private var repaired = false
     private val resolving = HashSet<Int>()
+    private var security: PdfSecurityHandler? = null
+    private var encryptObjNum = -1
 
     val isEncrypted: Boolean get() = trailer["Encrypt"] != null
+
+    /** Encrypted and neither the given password nor the empty user password opened it. */
+    val needsPassword: Boolean get() = isEncrypted && security == null
 
     /** True when the cross-reference data was damaged and rebuilt by scanning the file. */
     val wasRepaired: Boolean get() = repaired
@@ -44,10 +53,27 @@ class PdfDocumentReader(private val src: PdfByteSource) : Closeable {
 
     init {
         val loaded = runCatching { loadXrefChain() }.getOrDefault(false)
+        if (loaded) setupSecurity()
         if (!loaded || trailer["Root"] == null || resolveDict(trailer["Root"])?.get("Pages") == null) {
             rebuildByScanning()
         }
         if (resolveDict(trailer["Root"]) == null) throw PdfFormatException("No document catalog")
+    }
+
+    /** Opens the /Encrypt dictionary of the current trailer (never decrypted itself). */
+    private fun setupSecurity() {
+        objectCache.clear()
+        objStmCache.clear()
+        security = null
+        val enc = trailer["Encrypt"]
+        encryptObjNum = (enc as? PdfRef)?.num ?: -1
+        if (enc == null) return
+        val dict = runCatching { resolveDict(enc) }.getOrNull() ?: return
+        val fileId = ((trailer["ID"] as? PdfArray)?.items?.firstOrNull() as? PdfString)?.bytes ?: ByteArray(0)
+        security = runCatching { PdfSecurityHandler.open(dict, fileId, password ?: "") }.getOrNull()
+        // Objects read while opening the handler must be read again with decryption
+        objectCache.clear()
+        objStmCache.clear()
     }
 
     // ---------------------------------------------------------------- cross-reference loading
@@ -206,6 +232,13 @@ class PdfDocumentReader(private val src: PdfByteSource) : Closeable {
             }
             p++
         }
+        // An encrypted file needs its key before object streams can be read
+        lastTrailer?.let { t ->
+            if (t["Encrypt"] != null) {
+                trailer = t
+                setupSecurity()
+            }
+        }
         // Object streams found during the scan contribute compressed objects too
         val streamNums = entries.keys.toList()
         for (num in streamNums) {
@@ -218,7 +251,10 @@ class PdfDocumentReader(private val src: PdfByteSource) : Closeable {
         }
         val t = lastTrailer
         if (t != null && resolveDict(t["Root"]) != null) {
-            trailer = t
+            if (trailer !== t) {
+                trailer = t
+                setupSecurity()
+            }
             return
         }
         // No usable trailer: find the catalog directly
@@ -290,7 +326,9 @@ class PdfDocumentReader(private val src: PdfByteSource) : Closeable {
         val parser = PdfParser(src, offset, ::resolveLength)
         val (ref, obj) = parser.parseIndirectObject()
         if (ref.num != num) throw PdfFormatException("Object $num not found at $offset")
-        return obj
+        val handler = security ?: return obj
+        // Objects inside object streams are decrypted with their stream, never one by one
+        return if (num == encryptObjNum) obj else handler.decryptObject(obj, num, ref.gen)
     }
 
     private fun resolveLength(ref: PdfRef): Long? = (getObject(ref.num) as? PdfNumber)?.asLong

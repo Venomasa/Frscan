@@ -69,6 +69,8 @@ sealed interface HomeEvent {
     data class OpenDocument(val docId: Long) : HomeEvent
     data class Message(val message: UiMessage) : HomeEvent
     data object ClearIdCardInputs : HomeEvent
+    /** The PDF needs a password; [wrongPassword] when the last one did not open it. */
+    data class PdfPasswordRequired(val uri: Uri, val wrongPassword: Boolean) : HomeEvent
 }
 
 sealed interface DocumentEvent {
@@ -238,17 +240,18 @@ class HomeViewModel(
         }
     }
 
-    fun importPdfDocument(pdfUri: Uri) {
+    fun importPdfDocument(pdfUri: Uri, password: String? = null) {
         runImportJob(UiMessage.Text(R.string.pdf_import_failed), paced = false) { progress ->
             val summary = try {
                 repository.importPdfDocument(
                     pdfImportEngine = pdfImportEngine,
                     pdfUri = pdfUri,
                     folderId = selectedFolderId.value,
-                    progress = progress
+                    progress = progress,
+                    password = password
                 )
-            } catch (_: PdfPasswordProtectedException) {
-                return@runImportJob HomeEvent.Message(UiMessage.Text(R.string.pdf_import_password))
+            } catch (e: PdfPasswordProtectedException) {
+                return@runImportJob HomeEvent.PdfPasswordRequired(pdfUri, e.wrongPassword)
             }
             if (summary == null) {
                 return@runImportJob HomeEvent.Message(UiMessage.Text(R.string.pdf_import_failed))
@@ -612,6 +615,14 @@ class SettingsViewModel(
 
     fun recordUpdateCheck(timestampMs: Long) {
         viewModelScope.launch { runCatching { preferences.recordUpdateCheck(timestampMs) } }
+    }
+
+    fun removeKeptOriginals(onDone: (Int) -> Unit) {
+        viewModelScope.launch {
+            val removed = runCatching { repository.removeKeptOriginals() }.getOrDefault(0)
+            runCatching { _storageStats.value = repository.getStorageStats() }
+            onDone(removed)
+        }
     }
 
     fun clearTempCache(onCleared: () -> Unit) {

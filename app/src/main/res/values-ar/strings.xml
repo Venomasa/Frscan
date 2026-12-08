@@ -163,7 +163,7 @@
     <string name="import_photos_gallery">صور من المعرض</string>
     <string name="import_pdf_file">استيراد ملف PDF</string>
     <string name="pdf_import_failed">تعذر قراءة ملف PDF هذا.</string>
-    <string name="pdf_import_truncated">تم استيراد أول %1$d صفحة من أصل %2$d (الحد الأقصى 50 صفحة).</string>
+    <string name="pdf_import_truncated">تم استيراد أول %1$d صفحة من أصل %2$d (الحد الأقصى 200 صفحة أو لا توجد مساحة تخزين كافية).</string>
     <string name="merge_with">دمج مع مستند…</string>
     <string name="merge_documents_title">دمج المستندات</string>
     <string name="merge_select_hint">اختر مستنداً أو أكثر لدمجه بعد \"%s\":</string>
@@ -283,7 +283,7 @@
     <!-- Error feedback -->
     <string name="edit_failed">تعذر تطبيق هذا التعديل ولم تتغير الصفحة.</string>
     <string name="redact_failed">فشل التعتيم ولم تتغير الصفحة. لا تشاركها قبل نجاح التعتيم.</string>
-    <string name="pdf_import_password">هذا الملف محمي بكلمة مرور. أزل كلمة المرور ثم حاول مرة أخرى.</string>
+    <string name="pdf_import_password">هذا الملف محمي. أدخل كلمة المرور لفتحه. يحتفظ Frscan بنسخة غير مقفلة داخل التطبيق فقط حتى تتمكن من تعديلها ومشاركتها.</string>
     <string name="add_pages_failed">تعذر إضافة الصفحات المحددة.</string>
     <string name="biometric_lock_disabled_no_security">تم إيقاف قفل التطبيق لأن الجهاز لم يعد عليه قفل شاشة.</string>
 
@@ -336,4 +336,25 @@
     <string name="import_mode_clean">تنظيف تلقائي دائمًا</string>
     <string name="import_mode_as_is">استيراد كما هي دائمًا</string>
     <string name="import_mode_desc">ينطبق على صور المعرض والكاميرا المباشرة والصور القادمة من التطبيقات الأخرى. صفحات الماسح الذكي ينظفها الماسح بالفعل.</string>
+    <!-- Protected PDFs (v1.6.1) -->
+    <string name="pdf_password_title">كلمة المرور مطلوبة</string>
+    <string name="pdf_password_label">كلمة مرور الملف</string>
+    <string name="pdf_password_wrong">كلمة المرور غير صحيحة. حاول مرة أخرى.</string>
+    <string name="pdf_password_open">فتح</string>
+    <string name="pdf_password_show">إظهار كلمة المرور</string>
+    <string name="pdf_password_hide">إخفاء كلمة المرور</string>
+    <!-- Kept auto-clean originals (v1.6.1) -->
+    <string name="remove_kept_originals">حذف الصور الأصلية المحفوظة</string>
+    <string name="remove_kept_originals_value">%s مستخدمة لإلغاء التنظيف</string>
+    <string name="remove_kept_originals_title">حذف الصور الأصلية المحفوظة؟</string>
+    <string name="remove_kept_originals_message">سيتم توفير %s. ستبقى صفحاتك كما هي تمامًا، لكن لن يكون إلغاء التنظيف متاحًا لها بعد ذلك. لا يمكن التراجع عن هذه الخطوة.</string>
+    <string name="remove_kept_originals_confirm">حذف</string>
+    <plurals name="kept_originals_removed">
+        <item quantity="zero">لم يتم حذف أي صورة</item>
+        <item quantity="one">تم حذف صورة أصلية واحدة</item>
+        <item quantity="two">تم حذف صورتين أصليتين</item>
+        <item quantity="few">تم حذف %d صور أصلية</item>
+        <item quantity="many">تم حذف %d صورة أصلية</item>
+        <item quantity="other">تم حذف %d صورة أصلية</item>
+    </plurals>
 </resources>

@@ -1,5 +1,6 @@
 package com.frscan.app.data.prefs
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
@@ -9,6 +10,9 @@ object LocaleHelper {
     private const val PREFS_NAME = "frscan_locale_sync"
     private const val KEY_LANGUAGE = "language"
 
+    // commit() is deliberate: the activity is recreated right after this call and
+    // attachBaseContext must read the new language, so the write cannot be deferred.
+    @SuppressLint("ApplySharedPref")
     fun saveLanguageSync(context: Context, language: AppLanguage) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

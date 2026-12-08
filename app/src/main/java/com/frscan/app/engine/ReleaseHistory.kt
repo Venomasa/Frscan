@@ -26,6 +26,30 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.6.1",
+            date = "2026-12-08",
+            summaryEn = "Open PDFs that have a password, import bigger PDFs, and free up space on your phone.",
+            summaryAr = "افتح ملفات PDF المقفولة بكلمة مرور، واستورد ملفات PDF أكبر، ووفّر مساحة على هاتفك.",
+            addedEn = listOf(
+                "Open PDF files that are locked with a password",
+                "New option in Settings > Storage to delete saved original photos and free up space"
+            ),
+            addedAr = listOf(
+                "فتح ملفات PDF المقفولة بكلمة مرور",
+                "خيار جديد في الإعدادات > التخزين لحذف الصور الأصلية المحفوظة وتوفير مساحة"
+            ),
+            improvedEn = listOf(
+                "Import PDFs of up to 200 pages instead of 50",
+                "Importing stops safely if your phone is almost out of space",
+                "Locked PDFs keep their text and drawings sharp when you save or share them"
+            ),
+            improvedAr = listOf(
+                "استيراد ملفات PDF حتى 200 صفحة بدلًا من 50",
+                "الاستيراد يتوقف بأمان إذا كانت مساحة الهاتف على وشك الامتلاء",
+                "ملفات PDF المقفولة تحتفظ بوضوح النصوص والرسومات عند الحفظ أو المشاركة"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.6.0",
             date = "2026-12-07",
             summaryEn = "Imported PDFs keep their sharp text and drawings when you save or share them, photo imports let you choose Auto-clean or As-is, every scan shows its progress, and Settings got a cleaner layout.",

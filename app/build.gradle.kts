@@ -15,8 +15,8 @@ android {
         applicationId = "com.frscan.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.6.0"
+        versionCode = 11
+        versionName = "1.6.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -72,6 +72,21 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    lint {
+        // compileSdk is pinned to 34; the newest AndroidX releases require compileSdk 35+,
+        // so "newer version available" notices are informational, not actionable.
+        disable += "GradleDependency"
+        // The navigation artifact ships a lint.jar built for an older lint API.
+        disable += "ObsoleteLintCustomCheck"
+        // Frscan is distributed as a single APK (GitHub Releases), never as an App Bundle,
+        // and release builds intentionally carry ARM ABIs only (phones; no Chrome OS x86).
+        disable += "AppBundleLocaleChanges"
+        disable += "ChromeOsAbiSupport"
+        warningsAsErrors = true
+        abortOnError = true
+        checkDependencies = false
     }
 
     packaging {
