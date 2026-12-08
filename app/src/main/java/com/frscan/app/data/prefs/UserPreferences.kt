@@ -25,6 +25,26 @@ enum class AppLanguage { SYSTEM, AR, EN }
 enum class PdfPageSize { A4, AUTO }
 enum class ScannerMode { SMART_MLKIT, DIRECT_CAMERA }
 
+/** What happens to imported photos: ask every time, or a remembered Auto-clean / As-is choice. */
+enum class ImportCleanMode {
+    ASK,
+    AUTO_CLEAN,
+    AS_IS;
+
+    companion object {
+        /** Pure helper (unit-tested): unknown or missing stored values fall back to [ASK]. */
+        fun fromStored(value: String?): ImportCleanMode =
+            value?.let { stored -> entries.firstOrNull { it.name == stored } } ?: ASK
+
+        /** Pure helper (unit-tested): the remembered decision, or null when the app must ask. */
+        fun ImportCleanMode.rememberedAutoClean(): Boolean? = when (this) {
+            ASK -> null
+            AUTO_CLEAN -> true
+            AS_IS -> false
+        }
+    }
+}
+
 data class UserPrefsState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val language: AppLanguage = AppLanguage.SYSTEM,
@@ -33,6 +53,7 @@ data class UserPrefsState(
     val viewAsGrid: Boolean = false,
     val scannerMode: ScannerMode = ScannerMode.SMART_MLKIT,
     val autoFixOrientation: Boolean = true,
+    val importCleanMode: ImportCleanMode = ImportCleanMode.ASK,
     val biometricLockEnabled: Boolean = false,
     val autoCheckUpdates: Boolean = true,
     val lastUpdateCheckMs: Long = 0L,
@@ -68,6 +89,7 @@ class UserPreferences(private val context: Context) {
         val VIEW_AS_GRID = booleanPreferencesKey("view_as_grid")
         val SCANNER_MODE = stringPreferencesKey("scanner_mode")
         val AUTO_FIX_ORIENTATION = booleanPreferencesKey("auto_fix_orientation")
+        val IMPORT_CLEAN_MODE = stringPreferencesKey("import_clean_mode")
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
@@ -96,6 +118,7 @@ class UserPreferences(private val context: Context) {
                 scannerMode = prefs[Keys.SCANNER_MODE]?.let { runCatching { ScannerMode.valueOf(it) }.getOrNull() }
                     ?: ScannerMode.SMART_MLKIT,
                 autoFixOrientation = prefs[Keys.AUTO_FIX_ORIENTATION] ?: true,
+                importCleanMode = ImportCleanMode.fromStored(prefs[Keys.IMPORT_CLEAN_MODE]),
                 biometricLockEnabled = bioEnabled,
                 autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
                 lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
@@ -131,6 +154,10 @@ class UserPreferences(private val context: Context) {
 
     suspend fun setAutoFixOrientation(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_FIX_ORIENTATION] = enabled }
+    }
+
+    suspend fun setImportCleanMode(mode: ImportCleanMode) {
+        context.dataStore.edit { it[Keys.IMPORT_CLEAN_MODE] = mode.name }
     }
 
     suspend fun setBiometricLockEnabled(enabled: Boolean) {

@@ -13,6 +13,10 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.frscan.app.data.db.PageEntity
 import com.frscan.app.data.storage.ScanFileStorage
+import com.frscan.app.engine.pdf.FilePdfSource
+import com.frscan.app.engine.pdf.PdfDocumentReader
+import com.frscan.app.engine.pdf.PdfPageCopier
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -98,6 +102,31 @@ class PdfExportEngine(
         fun shouldPassThroughOriginal(options: ExportOptions): Boolean {
             return options.preset == CompressionPreset.ORIGINAL &&
                 (!options.watermarkEnabled || options.watermarkText.isBlank())
+        }
+
+        /** Above this copied size a vector page is rasterized under the Balanced preset. */
+        const val BALANCED_VECTOR_MAX_BYTES = 1_500_000L
+
+        /**
+         * Pure function (unit-tested): a page imported from a PDF keeps its original vector page
+         * when it still shows exactly that page (Original filter, no watermark) and the copy fits
+         * the size goal of the chosen preset. Rotation is applied as /Rotate, so it never matters.
+         */
+        fun shouldExportAsVector(
+            hasPdfSource: Boolean,
+            filter: PageFilterType,
+            options: ExportOptions,
+            perPageBudget: Long?,
+            estimatedBytes: Long
+        ): Boolean {
+            if (!hasPdfSource || filter != PageFilterType.ORIGINAL) return false
+            if (options.format != ExportFormat.PDF) return false
+            if (options.watermarkEnabled && options.watermarkText.isNotBlank()) return false
+            return when {
+                perPageBudget != null -> estimatedBytes <= perPageBudget
+                options.preset == CompressionPreset.ORIGINAL -> true
+                else -> estimatedBytes <= BALANCED_VECTOR_MAX_BYTES
+            }
         }
 
         fun isJpegHeader(bytes: ByteArray): Boolean {
@@ -186,18 +215,31 @@ class PdfExportEngine(
         // PDF format: stream pages one at a time directly to disk in O(1) RAM
         val perPageBudget = targetKb?.let { computePerPageBudgetBytes(it, pages.size) }
         val pdfFile = File(exportDir, "$safeName.pdf")
-        val writtenBytes = FileOutputStream(pdfFile).use { out ->
-            MinimalPdfWriter.writePdfStreaming(
-                output = out,
-                pageCount = pages.size,
-                pageSizing = options.pageSizing,
-                title = safeName
-            ) { idx ->
-                encodePageForExport(
-                    page = pages[idx],
-                    options = options,
-                    perPageBudget = perPageBudget
-                )
+        val writtenBytes = VectorSources().use { sources ->
+            val vectorPlan = pages.map { page -> sources.vectorPageFor(page, options, perPageBudget) }
+            if (vectorPlan.all { it == null }) {
+                writeRasterPdf(pdfFile, pages, options, perPageBudget, safeName)
+            } else {
+                try {
+                    FileOutputStream(pdfFile).use { out ->
+                        MinimalPdfWriter.writeMixedPdfStreaming(
+                            output = out,
+                            pageCount = pages.size,
+                            pageSizing = options.pageSizing,
+                            title = safeName
+                        ) { idx ->
+                            vectorPlan[idx] ?: MinimalPdfWriter.PageContent.Jpeg(
+                                encodePageForExport(pages[idx], options, perPageBudget)
+                            )
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // A source PDF our reader could open but not fully copy: never fail the
+                    // export, fall back to the image pages (the same output as before v1.6).
+                    writeRasterPdf(pdfFile, pages, options, perPageBudget, safeName)
+                }
             }
         }
 
@@ -208,6 +250,72 @@ class PdfExportEngine(
             totalBytes = writtenBytes,
             targetExceededWarning = exceeded
         )
+    }
+
+    private fun writeRasterPdf(
+        pdfFile: File,
+        pages: List<PageEntity>,
+        options: ExportOptions,
+        perPageBudget: Long?,
+        safeName: String
+    ): Long = FileOutputStream(pdfFile).use { out ->
+        MinimalPdfWriter.writePdfStreaming(
+            output = out,
+            pageCount = pages.size,
+            pageSizing = options.pageSizing,
+            title = safeName
+        ) { idx ->
+            encodePageForExport(
+                page = pages[idx],
+                options = options,
+                perPageBudget = perPageBudget
+            )
+        }
+    }
+
+    /**
+     * Opens each stored source PDF once per export. One copier per source keeps fonts and images
+     * shared by several pages written only once in the output.
+     */
+    private class VectorSources : java.io.Closeable {
+        private val readers = HashMap<String, PdfDocumentReader?>()
+        private val copiers = HashMap<String, PdfPageCopier>()
+
+        fun vectorPageFor(
+            page: PageEntity,
+            options: ExportOptions,
+            perPageBudget: Long?
+        ): MinimalPdfWriter.PageContent.Vector? {
+            val path = page.pdfSourcePath ?: return null
+            val pageIndex = page.pdfPageIndex ?: return null
+            val filter = PageFilterType.fromString(page.filterType)
+            if (!shouldExportAsVector(true, filter, options, perPageBudget, 0L)) return null
+            val copier = copierFor(path) ?: return null
+            val estimate = runCatching { copier.estimatePageBytes(pageIndex) }.getOrDefault(Long.MAX_VALUE)
+            if (!shouldExportAsVector(true, filter, options, perPageBudget, estimate)) return null
+            return MinimalPdfWriter.PageContent.Vector(copier, pageIndex, page.rotationDegrees)
+        }
+
+        private fun copierFor(path: String): PdfPageCopier? {
+            copiers[path]?.let { return it }
+            if (readers.containsKey(path)) return null
+            val reader = runCatching {
+                val file = File(path)
+                if (!file.isFile) return@runCatching null
+                PdfDocumentReader(FilePdfSource(file)).also {
+                    if (it.isEncrypted || it.pages.isEmpty()) {
+                        it.close()
+                        return@runCatching null
+                    }
+                }
+            }.getOrNull()
+            readers[path] = reader
+            return reader?.let { PdfPageCopier(it).also { copier -> copiers[path] = copier } }
+        }
+
+        override fun close() {
+            readers.values.forEach { reader -> runCatching { reader?.close() } }
+        }
     }
 
     private fun encodePageForExport(

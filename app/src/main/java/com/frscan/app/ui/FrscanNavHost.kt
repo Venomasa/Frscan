@@ -181,6 +181,7 @@ fun FrscanNavHost(
                     docId = docId,
                     repository = container.repository,
                     exportEngine = container.exportEngine,
+                    preferences = container.preferences,
                     prefsState = container.prefsState,
                     orientationNotice = container.orientationNotice
                 )

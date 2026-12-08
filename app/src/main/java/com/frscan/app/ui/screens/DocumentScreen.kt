@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HideSource
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Rotate90DegreesCw
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
@@ -117,12 +118,17 @@ import coil.request.ImageRequest
 import com.frscan.app.OrientationNotice
 import com.frscan.app.R
 import com.frscan.app.data.db.PageEntity
+import com.frscan.app.data.prefs.ImportCleanMode
+import com.frscan.app.data.prefs.ImportCleanMode.Companion.rememberedAutoClean
 import com.frscan.app.data.prefs.ScannerMode
 import com.frscan.app.data.prefs.UserPrefsState
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.engine.ExportFormat
 import com.frscan.app.engine.PageFilterType
 import com.frscan.app.engine.ScannerLauncher
+import com.frscan.app.ui.prepareExternalLaunch
+import com.frscan.app.ui.components.ImportCleanChoiceSheet
+import com.frscan.app.ui.components.ProcessingOverlay
 import com.frscan.app.ui.components.BookSplitDialog
 import com.frscan.app.ui.components.ExportSheet
 import com.frscan.app.ui.components.FallbackCaptureDialog
@@ -153,6 +159,7 @@ fun DocumentScreen(
     val document by viewModel.document.collectAsState()
     val pages by viewModel.pages.collectAsState()
     val isProcessing by viewModel.processing.collectAsState()
+    val importProgress by viewModel.importProgress.collectAsState()
 
     val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
     val filmstripState = rememberLazyListState()
@@ -174,6 +181,25 @@ fun DocumentScreen(
     var splitPageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var showFallbackDialog by remember { mutableStateOf(false) }
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
+    // Photos waiting for the Auto-clean / As-is choice ("\n"-joined URIs, survives rotation)
+    var pendingCleanUris by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCleanLockPortrait by rememberSaveable { mutableStateOf(false) }
+
+    fun addPhotos(uris: List<Uri>, lockPortrait: Boolean) {
+        if (uris.isEmpty()) return
+        when (val remembered = prefs.importCleanMode.rememberedAutoClean()) {
+            null -> {
+                pendingCleanLockPortrait = lockPortrait
+                pendingCleanUris = uris.joinToString("\n")
+            }
+            else -> viewModel.appendPages(
+                uris = uris,
+                autoEnhance = remembered,
+                applyExif = true,
+                lockPortrait = lockPortrait
+            )
+        }
+    }
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
     var pendingScrollToEnd by remember { mutableStateOf(false) }
 
@@ -255,9 +281,7 @@ fun DocumentScreen(
     val galleryAddLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(20)
     ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.appendPages(uris, autoEnhance = true, applyExif = true)
-        }
+        addPhotos(uris, lockPortrait = false)
     }
 
     val cameraLauncher = rememberLauncherForActivityResult(
@@ -267,12 +291,7 @@ fun DocumentScreen(
         pendingCameraUriStr = null
         val uri = uriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
         if (success && uri != null) {
-            viewModel.appendPages(
-                uris = listOf(uri),
-                autoEnhance = true,
-                applyExif = true,
-                lockPortrait = true
-            )
+            addPhotos(listOf(uri), lockPortrait = true)
         }
     }
 
@@ -280,7 +299,7 @@ fun DocumentScreen(
         val tempFile = storage.createCameraTempFile()
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
         pendingCameraUriStr = uri.toString()
-        cameraLauncher.launch(uri)
+        cameraLauncher.launch(uri, context.prepareExternalLaunch())
     }
 
     val cameraPermLauncher = rememberLauncherForActivityResult(
@@ -307,7 +326,7 @@ fun DocumentScreen(
             pageLimit = 20,
             galleryImportAllowed = true,
             onIntentReady = { sender ->
-                mlKitAddLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                mlKitAddLauncher.launch(IntentSenderRequest.Builder(sender).build(), context.prepareExternalLaunch())
             },
             onUnavailable = { showFallbackDialog = true }
         )
@@ -631,6 +650,16 @@ fun DocumentScreen(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
                         ) {
+                            if (currentPage.sourcePath != null) {
+                                item {
+                                    EditorDockButton(
+                                        icon = Icons.Default.Restore,
+                                        label = stringResource(R.string.undo_auto_clean),
+                                        enabled = !isProcessing,
+                                        onClick = { viewModel.restoreAutoClean(currentPage.id) }
+                                    )
+                                }
+                            }
                             item {
                                 EditorDockButton(
                                     icon = Icons.Default.Rotate90DegreesCw,
@@ -839,7 +868,10 @@ fun DocumentScreen(
                 }
             }
 
-            if (isProcessing) {
+            val progress = importProgress
+            if (progress != null) {
+                ProcessingOverlay(progress = progress, onCancel = { viewModel.cancelImport() })
+            } else if (isProcessing) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -861,6 +893,30 @@ fun DocumentScreen(
                 }
             }
         }
+    }
+
+    pendingCleanUris?.let { joined ->
+        val uris = remember(joined) {
+            joined.split("\n").mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+        }
+        ImportCleanChoiceSheet(
+            photoCount = uris.size,
+            onChoose = { autoClean, rememberChoice ->
+                pendingCleanUris = null
+                if (rememberChoice) {
+                    viewModel.setImportCleanMode(
+                        if (autoClean) ImportCleanMode.AUTO_CLEAN else ImportCleanMode.AS_IS
+                    )
+                }
+                viewModel.appendPages(
+                    uris = uris,
+                    autoEnhance = autoClean,
+                    applyExif = true,
+                    lockPortrait = pendingCleanLockPortrait
+                )
+            },
+            onDismiss = { pendingCleanUris = null }
+        )
     }
 
     if (showRenameDialog && document != null) {

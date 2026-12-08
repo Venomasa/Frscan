@@ -131,7 +131,6 @@
     <string name="export_failed">تعذر التصدير. حاول مرة أخرى.</string>
 
     <!-- Settings -->
-    <string name="appearance_section">المظهر واللغة</string>
     <string name="language_label">اللغة</string>
     <string name="lang_system">تلقائي (لغة الجهاز)</string>
     <string name="lang_arabic">العربية</string>
@@ -140,7 +139,6 @@
     <string name="theme_system">تلقائي</string>
     <string name="theme_light">فاتح</string>
     <string name="theme_dark">داكن</string>
-    <string name="behavior_section">إعدادات الماسح والـ PDF</string>
     <string name="auto_open_scanner">فتح الكاميرا عند التشغيل</string>
     <string name="auto_open_scanner_desc">ابدأ المسح مباشرة بمجرد فتح Frscan</string>
     <string name="default_pdf_size">حجم صفحة PDF الافتراضي</string>
@@ -149,8 +147,6 @@
     <string name="scanner_mode_direct">كاميرا مباشرة (بدون قلب تلقائي)</string>
     <string name="scanner_mode_desc">اختر الكاميرا المباشرة إذا كان الماسح الذكي يقلب الصفحات 180° — تحفظ الاتجاه الأصلي وتقص الصفحة وتضبطها تلقائياً.</string>
     <string name="storage_section">التخزين</string>
-    <string name="documents_storage">المستندات: %s</string>
-    <string name="temp_cache_storage">الملفات المؤقتة: %s</string>
     <string name="clear_temp_cache">تنظيف الملفات المؤقتة</string>
     <string name="cache_cleared">تم تنظيف الملفات المؤقتة</string>
     <string name="privacy_section">الخصوصية والعمل بدون إنترنت</string>
@@ -184,7 +180,6 @@
     <string name="biometric_unavailable">فعّل بصمة أو قفل شاشة في إعدادات الهاتف أولاً.</string>
 
     <!-- Developer Profile -->
-    <string name="developer_section">المطور</string>
     <string name="developer_name">أحمد صالح (Ahmed Saleh)</string>
     <string name="developer_role">مهندس برمجيات وتطبيقات أندرويد</string>
     <string name="developer_website">الموقع الشخصي</string>
@@ -295,4 +290,50 @@
     <!-- Open-source licenses -->
     <string name="open_source_licenses">تراخيص المصادر المفتوحة</string>
     <string name="open_source_licenses_intro">يتضمن Frscan المكونات مفتوحة المصدر التالية، وكل مكون مستخدم وفق الترخيص المذكور بجانبه.</string>
+    <!-- Photo import choice (v1.6) -->
+    <plurals name="import_choice_title">
+        <item quantity="zero">استيراد %d صورة</item>
+        <item quantity="one">استيراد صورة واحدة</item>
+        <item quantity="two">استيراد صورتين</item>
+        <item quantity="few">استيراد %d صور</item>
+        <item quantity="many">استيراد %d صورة</item>
+        <item quantity="other">استيراد %d صورة</item>
+    </plurals>
+    <string name="import_choice_subtitle">اختر طريقة تعامل Frscan معها.</string>
+    <string name="import_choice_clean">تنظيف تلقائي</string>
+    <string name="import_choice_clean_desc">يحدد حواف الورقة ويعدّل استقامتها ويوضّح النص. يمكنك التراجع عنه لأي صفحة من المحرر.</string>
+    <string name="import_choice_as_is">استيراد كما هي</string>
+    <string name="import_choice_as_is_desc">يحتفظ بكل صورة كما هي تمامًا. يمكنك قص الصفحات أو تطبيق الفلاتر لاحقًا.</string>
+    <string name="import_choice_remember">تذكّر اختياري</string>
+    <string name="import_choice_remember_hint">يمكنك تغييره في أي وقت من الإعدادات.</string>
+    <string name="undo_auto_clean">إلغاء التنظيف</string>
+    <string name="auto_clean_undone">تمت استعادة الصورة الأصلية. قصّها بنفسك أو اتركها كما هي.</string>
+    <string name="import_cancelled">تم إلغاء الاستيراد</string>
+
+    <!-- Processing animation (v1.6) -->
+    <string name="processing_page_of">صفحة %1$d من %2$d</string>
+    <string name="processing_stage_preparing">جارٍ قراءة الصورة</string>
+    <string name="processing_stage_detecting">جارٍ تحديد حواف الورقة</string>
+    <string name="processing_stage_cropping">جارٍ تعديل استقامة الصفحة</string>
+    <string name="processing_stage_enhancing">جارٍ توضيح النص</string>
+    <string name="processing_stage_orientation">جارٍ التحقق من اتجاه الصفحة</string>
+    <string name="processing_stage_flipped">تم تعديل الصفحة للاتجاه الصحيح</string>
+    <string name="processing_stage_pdf">جارٍ فتح صفحة PDF رقم %1$d من %2$d</string>
+    <string name="processing_stage_composing">جارٍ دمج الوجهين</string>
+    <string name="processing_stage_done">تم</string>
+    <!-- Settings layout (v1.6) -->
+    <string name="settings_general">عام</string>
+    <string name="settings_scanning">المسح والاستيراد</string>
+    <string name="settings_export">التصدير</string>
+    <string name="settings_about">حول التطبيق</string>
+    <string name="settings_offline_title">يعمل بالكامل دون إنترنت</string>
+    <string name="settings_footer">Frscan %s</string>
+    <string name="storage_documents_label">المستندات</string>
+    <string name="storage_cache_value">المساحة المستخدمة حاليًا %s</string>
+    <string name="default_pdf_size_desc">مقاس A4 يضع الصور على صفحة قياسية، والتلقائي يحتفظ بمقاس كل صفحة كما هو. الصفحات المستوردة من ملف PDF تحتفظ دائمًا بمقاسها الأصلي.</string>
+    <string name="import_mode_label">استيراد الصور</string>
+    <string name="import_mode_ask">اسألني كل مرة</string>
+    <string name="import_mode_clean">تنظيف تلقائي دائمًا</string>
+    <string name="import_mode_as_is">استيراد كما هي دائمًا</string>
+    <string name="import_mode_desc">ينطبق على صور المعرض والكاميرا المباشرة والصور القادمة من التطبيقات الأخرى. صفحات الماسح الذكي ينظفها الماسح بالفعل.</string>
 </resources>

@@ -7,7 +7,10 @@ import com.frscan.app.data.db.DocumentWithMeta
 import com.frscan.app.data.db.FolderEntity
 import com.frscan.app.data.db.FrscanDatabase
 import com.frscan.app.data.db.PageEntity
-import com.frscan.app.data.storage.PreparedCropSource
+import com.frscan.app.data.storage.ImportProgress
+import com.frscan.app.data.storage.ImportProgressListener
+import com.frscan.app.data.storage.ImportStage
+import com.frscan.app.data.storage.PageStageReporter
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.data.storage.StorageStats
 import com.frscan.app.engine.IdCardComposer
@@ -100,66 +103,10 @@ class DocumentRepository(
         folderDao.deleteById(folderId)
     }
 
-    suspend fun prepareTempImageForCrop(uri: Uri, lockPortrait: Boolean): PreparedCropSource? {
-        return storage.prepareTempImageForCrop(uri, lockPortrait)
-    }
-
     private suspend fun rollbackDocument(docId: Long) {
         withContext(NonCancellable + Dispatchers.IO) {
             runCatching { documentDao.deleteById(docId) }
             runCatching { storage.deleteDocumentFiles(docId) }
-        }
-    }
-
-    suspend fun createDocumentFromCroppedFile(
-        title: String,
-        sourceFile: File,
-        quad: NormalizedQuad,
-        folderId: Long? = null,
-        applyEnhancedFilter: Boolean = true
-    ): Long? = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val docId = documentDao.insert(
-            DocumentEntity(
-                title = title.trim().ifEmpty { "Scan" },
-                folderId = folderId,
-                createdAt = now,
-                updatedAt = now,
-                isIdCard = false
-            )
-        )
-        try {
-            val files = storage.importCroppedFileToPageFiles(
-                docId = docId,
-                sourceFile = sourceFile,
-                quad = quad,
-                applyEnhancedFilter = applyEnhancedFilter
-            )
-            if (files == null) {
-                rollbackDocument(docId)
-                return@withContext null
-            }
-
-            pageDao.insertAll(
-                listOf(
-                    PageEntity(
-                        documentId = docId,
-                        pageIndex = 0,
-                        originalPath = files.originalPath,
-                        processedPath = files.processedPath,
-                        thumbPath = files.thumbPath,
-                        filterType = files.appliedFilter.name,
-                        rotationDegrees = 0,
-                        updatedAt = now
-                    )
-                )
-            )
-            docId
-        } catch (t: Throwable) {
-            rollbackDocument(docId)
-            throw t
-        } finally {
-            sourceFile.delete()
         }
     }
 
@@ -171,7 +118,8 @@ class DocumentRepository(
         autoEnhance: Boolean = false,
         applyExif: Boolean = true,
         lockPortrait: Boolean = false,
-        detectOrientation: Boolean = false
+        detectOrientation: Boolean = false,
+        progress: ImportProgressListener? = null
     ): ImportOutcome? = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext null
         val now = System.currentTimeMillis()
@@ -188,14 +136,15 @@ class DocumentRepository(
         try {
             val pages = mutableListOf<PageEntity>()
             withOrientationSession(detectOrientation) { session ->
-                uris.forEach { uri ->
+                uris.forEachIndexed { index, uri ->
                     val files = storage.importUriToPageFiles(
                         docId = docId,
                         sourceUri = uri,
                         autoEnhance = autoEnhance,
                         applyExif = applyExif,
                         lockPortrait = lockPortrait,
-                        orientation = session
+                        orientation = session,
+                        reporter = progress?.let { pageReporter(it, index, uris.size) }
                     )
                     if (files != null) {
                         pages += PageEntity(
@@ -206,7 +155,8 @@ class DocumentRepository(
                             thumbPath = files.thumbPath,
                             filterType = files.appliedFilter.name,
                             rotationDegrees = files.rotationDegrees,
-                            updatedAt = now
+                            updatedAt = now,
+                            sourcePath = files.sourcePath
                         )
                     }
                 }
@@ -237,6 +187,20 @@ class DocumentRepository(
         }
     }
 
+    /** Adapts the per-page storage callback to whole-import progress (page n of total). */
+    private fun pageReporter(listener: ImportProgressListener, index: Int, total: Int) =
+        object : PageStageReporter {
+            override suspend fun report(
+                stage: ImportStage,
+                previewPath: String?,
+                resultPreviewPath: String?,
+                quad: NormalizedQuad?,
+                flipped: Boolean
+            ) = listener.onProgress(
+                ImportProgress(index, total, stage, previewPath, resultPreviewPath, quad, flipped)
+            )
+        }
+
     private fun rotatedIds(pages: List<PageEntity>, ids: List<Long>): List<Long> {
         return pages.indices
             .filter { pages[it].rotationDegrees == 180 && it < ids.size }
@@ -246,9 +210,10 @@ class DocumentRepository(
     suspend fun importPdfDocument(
         pdfImportEngine: PdfImportEngine,
         pdfUri: Uri,
-        folderId: Long? = null
+        folderId: Long? = null,
+        progress: ImportProgressListener? = null
     ): PdfImportSummary? = withContext(Dispatchers.IO) {
-        val imported = pdfImportEngine.renderPdfPages(pdfUri) ?: return@withContext null
+        val imported = pdfImportEngine.renderPdfPages(pdfUri, progress) ?: return@withContext null
         val now = System.currentTimeMillis()
         val docId = documentDao.insert(
             DocumentEntity(
@@ -262,7 +227,7 @@ class DocumentRepository(
 
         try {
             val pages = mutableListOf<PageEntity>()
-            for (tempFile in imported.pageFiles) {
+            imported.pageFiles.forEachIndexed { pdfIndex, tempFile ->
                 val files = storage.importFileToPageFiles(
                     docId = docId,
                     sourceFile = tempFile,
@@ -278,7 +243,9 @@ class DocumentRepository(
                         thumbPath = files.thumbPath,
                         filterType = PageFilterType.ORIGINAL.name,
                         rotationDegrees = 0,
-                        updatedAt = now
+                        updatedAt = now,
+                        pdfSourcePath = imported.vectorSourcePath,
+                        pdfPageIndex = imported.vectorSourcePath?.let { pdfIndex }
                     )
                 }
             }
@@ -334,7 +301,10 @@ class DocumentRepository(
                         thumbPath = copied.thumbPath,
                         filterType = srcPage.filterType,
                         rotationDegrees = srcPage.rotationDegrees,
-                        updatedAt = now
+                        updatedAt = now,
+                        sourcePath = copied.sourcePath,
+                        pdfSourcePath = srcPage.pdfSourcePath,
+                        pdfPageIndex = srcPage.pdfPageIndex
                     )
                 }
             }
@@ -360,7 +330,8 @@ class DocumentRepository(
         frontApplyExif: Boolean = true,
         frontLockPortrait: Boolean = false,
         backApplyExif: Boolean = true,
-        backLockPortrait: Boolean = false
+        backLockPortrait: Boolean = false,
+        progress: ImportProgressListener? = null
     ): Long? = withContext(Dispatchers.IO) {
         var frontTmp: File? = null
         var backTmp: File? = null
@@ -379,8 +350,14 @@ class DocumentRepository(
                 lockPortrait = backLockPortrait
             ) ?: return@withContext null
 
+            progress?.onProgress(
+                ImportProgress(0, 1, ImportStage.COMPOSING, storage.writeProgressPreview(frontTmp))
+            )
             val composed = IdCardComposer.composeIdCardA4(frontTmp, backTmp, combinedTmp)
             if (!composed) return@withContext null
+            progress?.onProgress(
+                ImportProgress(0, 1, ImportStage.SAVING, storage.writeProgressPreview(combinedTmp))
+            )
 
             val now = System.currentTimeMillis()
             val docId = documentDao.insert(
@@ -435,21 +412,23 @@ class DocumentRepository(
         autoEnhance: Boolean = false,
         applyExif: Boolean = true,
         lockPortrait: Boolean = false,
-        detectOrientation: Boolean = false
+        detectOrientation: Boolean = false,
+        progress: ImportProgressListener? = null
     ): AppendOutcome = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext AppendOutcome(0)
         val now = System.currentTimeMillis()
         val newPages = mutableListOf<PageEntity>()
         try {
             withOrientationSession(detectOrientation) { session ->
-                for (uri in uris) {
+                uris.forEachIndexed { index, uri ->
                     val files = storage.importUriToPageFiles(
                         docId = docId,
                         sourceUri = uri,
                         autoEnhance = autoEnhance,
                         applyExif = applyExif,
                         lockPortrait = lockPortrait,
-                        orientation = session
+                        orientation = session,
+                        reporter = progress?.let { pageReporter(it, index, uris.size) }
                     )
                     if (files != null) {
                         newPages += PageEntity(
@@ -460,7 +439,8 @@ class DocumentRepository(
                             thumbPath = files.thumbPath,
                             filterType = files.appliedFilter.name,
                             rotationDegrees = files.rotationDegrees,
-                            updatedAt = now
+                            updatedAt = now,
+                            sourcePath = files.sourcePath
                         )
                     }
                 }
@@ -579,7 +559,9 @@ class DocumentRepository(
         if (!ok) return@withContext false
         val now = System.currentTimeMillis()
         db.withTransaction {
-            pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now))
+            pageDao.update(
+                page.copy(rotationDegrees = 0, updatedAt = now, pdfSourcePath = null, pdfPageIndex = null)
+            )
             documentDao.touch(page.documentId, now)
         }
         true
@@ -591,7 +573,41 @@ class DocumentRepository(
         if (!ok) return@withContext false
         val now = System.currentTimeMillis()
         db.withTransaction {
-            pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now))
+            // The kept Auto-clean photo and the vector PDF page both still show the redacted
+            // content: unlink them so neither Undo nor export can bring it back.
+            pageDao.update(
+                page.copy(
+                    rotationDegrees = 0,
+                    updatedAt = now,
+                    sourcePath = null,
+                    pdfSourcePath = null,
+                    pdfPageIndex = null
+                )
+            )
+            documentDao.touch(page.documentId, now)
+        }
+        storage.deleteSourceFile(page.sourcePath)
+        true
+    }
+
+    /**
+     * Undo Auto-clean for one page: restores the uncropped photo kept at import (Original filter,
+     * rotation kept) so the user can crop it by hand or keep it as it is.
+     */
+    suspend fun restorePageSource(pageId: Long): Boolean = withContext(Dispatchers.IO) {
+        val page = pageDao.getById(pageId) ?: return@withContext false
+        if (page.sourcePath == null) return@withContext false
+        val ok = storage.restorePageSource(page)
+        if (!ok) return@withContext false
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            pageDao.update(
+                page.copy(
+                    filterType = PageFilterType.ORIGINAL.name,
+                    updatedAt = now,
+                    sourcePath = null
+                )
+            )
             documentDao.touch(page.documentId, now)
         }
         true
@@ -632,7 +648,9 @@ class DocumentRepository(
             }
             replaced
         }
-        if (!inserted) {
+        if (inserted) {
+            storage.deleteSourceFile(page.sourcePath)
+        } else {
             storage.deletePageFiles(secondTemplate)
         }
         inserted
@@ -671,7 +689,10 @@ class DocumentRepository(
                     thumbPath = copied.thumbPath,
                     filterType = srcPage.filterType,
                     rotationDegrees = srcPage.rotationDegrees,
-                    updatedAt = now
+                    updatedAt = now,
+                    sourcePath = copied.sourcePath,
+                    pdfSourcePath = srcPage.pdfSourcePath,
+                    pdfPageIndex = srcPage.pdfPageIndex
                 )
             }
             if (newPages.isEmpty()) {
@@ -736,11 +757,19 @@ class DocumentRepository(
 
     suspend fun clearTempCache() = storage.clearAllTempCache()
 
+    /** Removes the small preview images of a finished import animation. */
+    suspend fun clearProgressPreviews() = withContext(NonCancellable + Dispatchers.IO) {
+        storage.clearProgressPreviews()
+    }
+
     suspend fun cleanOrphanedTempFiles() = withContext(Dispatchers.IO) {
         storage.cleanOrphanedTempFiles()
         runCatching {
             val validIds = documentDao.getAllDocumentIds().toSet()
             storage.cleanOrphanedDocDirectories(validIds)
+        }
+        runCatching {
+            storage.cleanUnreferencedPdfSources(pageDao.getReferencedPdfSources().toSet())
         }
     }
 }

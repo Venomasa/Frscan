@@ -31,7 +31,9 @@ data class PageFileSet(
     val thumbPath: String,
     val appliedFilter: PageFilterType = PageFilterType.ORIGINAL,
     /** Non-destructive display rotation chosen at import (e.g. 180 for an upside-down scan). */
-    val rotationDegrees: Int = 0
+    val rotationDegrees: Int = 0,
+    /** Uncropped image kept by Auto-clean so the page can be restored later. */
+    val sourcePath: String? = null
 )
 
 data class StorageStats(
@@ -39,15 +41,23 @@ data class StorageStats(
     val cacheBytes: Long
 )
 
-data class PreparedCropSource(
-    val tempFile: File,
-    val detectedQuad: NormalizedQuad
-)
-
 class ScanFileStorage(private val context: Context) {
 
     companion object {
         private const val MAX_STORAGE_DIMENSION = 3600
+        private const val PDF_SOURCES_DIR = "pdf_sources"
+
+        /**
+         * Pure helper (unit-tested): a stored PDF may be deleted only when no page references it
+         * and it is old enough that an import still in progress cannot be about to reference it.
+         */
+        fun isUnreferencedPdfSource(
+            path: String,
+            referenced: Set<String>,
+            lastModifiedMs: Long,
+            nowMs: Long,
+            minAgeMs: Long = ORPHAN_DIR_MIN_AGE_MS
+        ): Boolean = path !in referenced && nowMs - lastModifiedMs >= minAgeMs
 
         /** Doc directories younger than this are never treated as orphans (import may be in flight). */
         const val ORPHAN_DIR_MIN_AGE_MS = 6L * 60L * 60L * 1000L
@@ -89,33 +99,12 @@ class ScanFileStorage(private val context: Context) {
     val exportsCacheDir: File get() = File(context.cacheDir, "exports").apply { mkdirs() }
     val cameraTempDir: File get() = File(context.cacheDir, "camera_tmp").apply { mkdirs() }
     private val coilCacheDir: File get() = File(context.cacheDir, "image_cache")
+    private val progressDir: File get() = File(context.cacheDir, "progress").apply { mkdirs() }
+
+    /** Content-addressed store of imported PDFs (shared by every page copied from them). */
+    private val pdfSourcesDir: File get() = File(scansRoot, PDF_SOURCES_DIR).apply { mkdirs() }
 
     private fun docDir(docId: Long): File = File(scansRoot, "doc_$docId").apply { mkdirs() }
-
-    suspend fun prepareTempImageForCrop(
-        sourceUri: Uri,
-        lockPortrait: Boolean
-    ): PreparedCropSource? = withContext(Dispatchers.IO) {
-        val decoded = decodeUriSafely(
-            uri = sourceUri,
-            maxDimension = MAX_STORAGE_DIMENSION,
-            applyExif = true,
-            lockPortrait = lockPortrait
-        ) ?: return@withContext null
-
-        val tempFile = File(cameraTempDir, "crop_src_${UUID.randomUUID().toString().take(10)}.jpg")
-        try {
-            writeJpeg(decoded, tempFile, quality = 96)
-            val quad = runCatching { AutoDocumentDetector.detectDocumentQuad(decoded) }.getOrNull()
-                ?: NormalizedQuad()
-            PreparedCropSource(tempFile = tempFile, detectedQuad = quad)
-        } catch (t: Throwable) {
-            tempFile.delete()
-            throw t
-        } finally {
-            decoded.recycle()
-        }
-    }
 
     /**
      * Decodes a URI respecting [applyExif] and [lockPortrait] into a temporary JPEG in [cameraTempDir].
@@ -145,70 +134,26 @@ class ScanFileStorage(private val context: Context) {
         }
     }
 
-    suspend fun importCroppedFileToPageFiles(
-        docId: Long,
-        sourceFile: File,
-        quad: NormalizedQuad,
-        applyEnhancedFilter: Boolean = true
-    ): PageFileSet? = withContext(Dispatchers.IO) {
-        val dir = docDir(docId)
-        val token = UUID.randomUUID().toString().take(12)
-        val origFile = File(dir, "orig_$token.jpg")
-        val procFile = File(dir, "proc_$token.jpg")
-        val thumbFile = File(dir, "thumb_$token.jpg")
-
-        val decoded = decodeFileSafely(sourceFile, maxDimension = MAX_STORAGE_DIMENSION) ?: return@withContext null
-        val cropped = try {
-            PerspectiveCropEngine.warpCrop(decoded, quad)
-        } finally {
-            decoded.recycle()
-        }
-
-        val targetFilter = if (applyEnhancedFilter) PageFilterType.ENHANCED else PageFilterType.ORIGINAL
-        try {
-            writeJpeg(cropped, origFile, quality = 96)
-            if (targetFilter == PageFilterType.ORIGINAL) {
-                atomicCopyFile(origFile, procFile)
-                writeThumbnail(cropped, thumbFile)
-            } else {
-                val enhanced = ImageFilterEngine.processBitmap(cropped, targetFilter, 0)
-                try {
-                    writeJpeg(enhanced, procFile, quality = 95)
-                    writeThumbnail(enhanced, thumbFile)
-                } finally {
-                    enhanced.recycle()
-                }
-            }
-        } catch (t: Throwable) {
-            origFile.delete()
-            procFile.delete()
-            thumbFile.delete()
-            throw t
-        } finally {
-            cropped.recycle()
-        }
-
-        PageFileSet(
-            originalPath = origFile.absolutePath,
-            processedPath = procFile.absolutePath,
-            thumbPath = thumbFile.absolutePath,
-            appliedFilter = targetFilter
-        )
-    }
-
+    /**
+     * Imports one photo / scanner page. With [autoEnhance] (Auto-clean) the decoded photo is kept
+     * as `src_*.jpg` so the page can be restored, then edge-detected, straightened and given the
+     * Enhanced filter. [reporter] receives each visible step with small preview images.
+     */
     suspend fun importUriToPageFiles(
         docId: Long,
         sourceUri: Uri,
         autoEnhance: Boolean = false,
         applyExif: Boolean = true,
         lockPortrait: Boolean = false,
-        orientation: PageOrientationCorrector.OrientationSession? = null
+        orientation: PageOrientationCorrector.OrientationSession? = null,
+        reporter: PageStageReporter? = null
     ): PageFileSet? = withContext(Dispatchers.IO) {
         val dir = docDir(docId)
         val token = UUID.randomUUID().toString().take(12)
         val origFile = File(dir, "orig_$token.jpg")
         val procFile = File(dir, "proc_$token.jpg")
         val thumbFile = File(dir, "thumb_$token.jpg")
+        val srcFile = File(dir, "src_$token.jpg")
 
         val decoded = decodeUriSafely(
             uri = sourceUri,
@@ -217,64 +162,117 @@ class ScanFileStorage(private val context: Context) {
             lockPortrait = lockPortrait
         ) ?: return@withContext null
 
-        val baseBitmap = if (autoEnhance) {
-            val quad = try {
-                AutoDocumentDetector.detectDocumentQuad(decoded)
-            } catch (t: Throwable) {
-                decoded.recycle()
-                throw t
-            }
-            if (quad != null) {
-                try {
-                    PerspectiveCropEngine.warpCrop(decoded, quad)
-                } finally {
-                    decoded.recycle()
-                }
-            } else {
-                decoded
-            }
-        } else {
-            decoded
-        }
-
-        val targetFilter = if (autoEnhance) PageFilterType.ENHANCED else PageFilterType.ORIGINAL
-        val rotation = try {
-            if (orientation?.shouldRotate180(baseBitmap) == true) 180 else 0
-        } catch (t: Throwable) {
-            baseBitmap.recycle()
-            throw t
-        }
-
+        val owned = ArrayList<Bitmap>(3).apply { add(decoded) }
+        val written = ArrayList<File>(4)
+        var success = false
         try {
-            writeJpeg(baseBitmap, origFile, quality = 96)
+            val preview = reporter?.let { writeProgressPreview(decoded) }
+            reporter?.report(ImportStage.PREPARING, preview)
+
+            var base = decoded
+            var quad: NormalizedQuad? = null
+            var enhanced: Bitmap? = null
+            var resultPreview: String? = null
+            if (autoEnhance) {
+                written += srcFile
+                writeJpeg(decoded, srcFile, quality = 95)
+                reporter?.report(ImportStage.DETECTING, preview)
+                quad = AutoDocumentDetector.detectDocumentQuad(decoded)
+                if (quad != null) {
+                    reporter?.report(ImportStage.CROPPING, preview, quad = quad)
+                    base = PerspectiveCropEngine.warpCrop(decoded, quad)
+                    owned += base
+                    decoded.recycle() // keep at most two full-size bitmaps alive
+                }
+                enhanced = ImageFilterEngine.processBitmap(base, PageFilterType.ENHANCED, 0)
+                owned += enhanced
+                resultPreview = reporter?.let { writeProgressPreview(enhanced) }
+                reporter?.report(ImportStage.ENHANCING, preview, resultPreview, quad)
+            }
+
+            var rotation = 0
+            if (orientation != null) {
+                reporter?.report(ImportStage.ORIENTATION, preview, resultPreview, quad)
+                if (orientation.shouldRotate180(base)) {
+                    rotation = 180
+                    reporter?.report(ImportStage.ORIENTATION, preview, resultPreview, quad, flipped = true)
+                }
+            }
+            reporter?.report(ImportStage.SAVING, preview, resultPreview, quad, flipped = rotation == 180)
+
+            val targetFilter = if (autoEnhance) PageFilterType.ENHANCED else PageFilterType.ORIGINAL
+            written += origFile
+            written += procFile
+            written += thumbFile
+            writeJpeg(base, origFile, quality = 96)
             if (targetFilter == PageFilterType.ORIGINAL && rotation == 0) {
                 atomicCopyFile(origFile, procFile)
-                writeThumbnail(baseBitmap, thumbFile)
+                writeThumbnail(base, thumbFile)
             } else {
-                val processed = ImageFilterEngine.processBitmap(baseBitmap, targetFilter, rotation)
-                try {
-                    writeJpeg(processed, procFile, quality = 95)
-                    writeThumbnail(processed, thumbFile)
-                } finally {
-                    processed.recycle()
+                val processed = if (rotation == 0 && enhanced != null) {
+                    enhanced
+                } else {
+                    ImageFilterEngine.processBitmap(base, targetFilter, rotation).also { owned += it }
                 }
+                writeJpeg(processed, procFile, quality = 95)
+                writeThumbnail(processed, thumbFile)
             }
-        } catch (t: Throwable) {
-            origFile.delete()
-            procFile.delete()
-            thumbFile.delete()
-            throw t
+            success = true
+            PageFileSet(
+                originalPath = origFile.absolutePath,
+                processedPath = procFile.absolutePath,
+                thumbPath = thumbFile.absolutePath,
+                appliedFilter = targetFilter,
+                rotationDegrees = rotation,
+                sourcePath = if (autoEnhance) srcFile.absolutePath else null
+            )
         } finally {
-            baseBitmap.recycle()
+            owned.forEach { if (!it.isRecycled) it.recycle() }
+            if (!success) written.forEach { it.delete() }
         }
+    }
 
-        PageFileSet(
-            originalPath = origFile.absolutePath,
-            processedPath = procFile.absolutePath,
-            thumbPath = thumbFile.absolutePath,
-            appliedFilter = targetFilter,
-            rotationDegrees = rotation
-        )
+    /**
+     * Undo Auto-clean: puts the kept uncropped photo back as the page original (Original filter,
+     * same display rotation, so an upside-down fix still applies) and removes the kept copy.
+     * Returns false when there is nothing to restore.
+     */
+    suspend fun restorePageSource(page: PageEntity): Boolean = withContext(Dispatchers.IO) {
+        val src = page.sourcePath?.let(::File)?.takeIf { it.exists() } ?: return@withContext false
+        val decoded = decodeFileSafely(src, maxDimension = MAX_STORAGE_DIMENSION) ?: return@withContext false
+        try {
+            stageAndCommitPageFiles(page, decoded, PageFilterType.ORIGINAL, page.rotationDegrees)
+        } finally {
+            decoded.recycle()
+        }
+        src.delete()
+        true
+    }
+
+    /** Small JPEG of [bitmap] for the processing animation (cache only, never a page file). */
+    private fun writeProgressPreview(bitmap: Bitmap): String? = runCatching {
+        val small = scaleBitmapCopy(bitmap, maxDim = 900)
+        try {
+            val file = File(progressDir, "prev_${UUID.randomUUID().toString().take(10)}.jpg")
+            writeJpeg(small, file, quality = 82)
+            file.absolutePath
+        } finally {
+            if (small !== bitmap) small.recycle()
+        }
+    }.getOrNull()
+
+    /** Small preview of an already-encoded page image (e.g. a rendered PDF page). */
+    fun writeProgressPreview(file: File): String? {
+        val bmp = decodeFileSafely(file, maxDimension = 900) ?: return null
+        return try {
+            writeProgressPreview(bmp)
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    fun clearProgressPreviews() {
+        progressDir.listFiles()?.forEach { it.delete() }
     }
 
     suspend fun importFileToPageFiles(
@@ -349,9 +347,13 @@ class ScanFileStorage(private val context: Context) {
         val procFile = File(dir, "proc_$token.jpg")
         val thumbFile = File(dir, "thumb_$token.jpg")
 
+        val srcSource = sourcePage.sourcePath?.let(::File)?.takeIf { it.exists() }
+        val sourceFile = srcSource?.let { File(dir, "src_$token.jpg") }
+
         try {
             atomicCopyFile(srcOrig, origFile)
             atomicCopyFile(srcProc, procFile)
+            if (srcSource != null && sourceFile != null) atomicCopyFile(srcSource, sourceFile)
             if (srcThumb.exists()) {
                 atomicCopyFile(srcThumb, thumbFile)
             } else {
@@ -368,6 +370,7 @@ class ScanFileStorage(private val context: Context) {
             origFile.delete()
             procFile.delete()
             thumbFile.delete()
+            sourceFile?.delete()
             throw t
         }
 
@@ -375,7 +378,8 @@ class ScanFileStorage(private val context: Context) {
             originalPath = origFile.absolutePath,
             processedPath = procFile.absolutePath,
             thumbPath = thumbFile.absolutePath,
-            appliedFilter = PageFilterType.fromString(sourcePage.filterType)
+            appliedFilter = PageFilterType.fromString(sourcePage.filterType),
+            sourcePath = sourceFile?.absolutePath
         )
     }
 
@@ -552,14 +556,19 @@ class ScanFileStorage(private val context: Context) {
      * and only then swaps all three into place. A failure while encoding (e.g. OOM) leaves the page
      * untouched, so the database rotation can never get out of step with the stored original.
      */
-    private fun stageAndCommitPageFiles(page: PageEntity, bakedOriginal: Bitmap) {
+    private fun stageAndCommitPageFiles(
+        page: PageEntity,
+        bakedOriginal: Bitmap,
+        filterOverride: PageFilterType? = null,
+        rotationDegrees: Int = 0
+    ) {
         val staged = ArrayList<Pair<File, File>>(3)
         try {
             staged += stageJpeg(bakedOriginal, File(page.originalPath), quality = 96)
             val filtered = ImageFilterEngine.processBitmap(
                 bakedOriginal,
-                PageFilterType.fromString(page.filterType),
-                rotationDegrees = 0
+                filterOverride ?: PageFilterType.fromString(page.filterType),
+                rotationDegrees = rotationDegrees
             )
             try {
                 staged += stageJpeg(filtered, File(page.processedPath), quality = 95)
@@ -604,6 +613,46 @@ class ScanFileStorage(private val context: Context) {
         File(page.originalPath).delete()
         File(page.processedPath).delete()
         File(page.thumbPath).delete()
+        page.sourcePath?.let { File(it).delete() }
+    }
+
+    /** Deletes the kept Auto-clean photo (e.g. after a redaction, which must stay irreversible). */
+    fun deleteSourceFile(path: String?) {
+        path?.let { File(it).delete() }
+    }
+
+    /**
+     * Copies [pdf] into the content-addressed store and returns the stored file plus whether it
+     * was newly created (an identical PDF imported earlier is reused, never duplicated).
+     */
+    fun storePdfSource(pdf: File): Pair<File, Boolean> {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        pdf.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        val name = digest.digest().joinToString("") { "%02x".format(it) } + ".pdf"
+        val target = File(pdfSourcesDir, name)
+        if (target.exists() && target.length() == pdf.length()) {
+            target.setLastModified(System.currentTimeMillis())
+            return target to false
+        }
+        atomicCopyFile(pdf, target)
+        return target to true
+    }
+
+    /** Removes stored PDFs that no page references any more. */
+    suspend fun cleanUnreferencedPdfSources(referenced: Set<String>) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        pdfSourcesDir.listFiles()?.forEach { file ->
+            if (file.isFile && isUnreferencedPdfSource(file.absolutePath, referenced, file.lastModified(), now)) {
+                file.delete()
+            }
+        }
     }
 
     fun createCameraTempFile(): File {
@@ -612,7 +661,7 @@ class ScanFileStorage(private val context: Context) {
 
     suspend fun cleanOrphanedTempFiles(olderThanMs: Long = 12L * 60L * 60L * 1000L) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        listOf(exportsCacheDir, cameraTempDir).forEach { dir ->
+        listOf(exportsCacheDir, cameraTempDir, progressDir).forEach { dir ->
             dir.listFiles()?.forEach { file ->
                 if (now - file.lastModified() > olderThanMs) {
                     file.deleteRecursively()
@@ -637,7 +686,7 @@ class ScanFileStorage(private val context: Context) {
     }
 
     suspend fun clearAllTempCache() = withContext(Dispatchers.IO) {
-        listOf(exportsCacheDir, cameraTempDir, coilCacheDir).forEach { dir ->
+        listOf(exportsCacheDir, cameraTempDir, coilCacheDir, progressDir).forEach { dir ->
             if (dir.exists()) {
                 dir.listFiles()?.forEach { it.deleteRecursively() }
             }

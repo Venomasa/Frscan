@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [FolderEntity::class, DocumentEntity::class, PageEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class FrscanDatabase : RoomDatabase() {
@@ -28,13 +28,26 @@ abstract class FrscanDatabase : RoomDatabase() {
             }
         }
 
+        /** v1.6: Auto-clean source image + original PDF page reference for vector export. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_2_3_SQL.forEach { db.execSQL(it) }
+            }
+        }
+
+        val MIGRATION_2_3_SQL = listOf(
+            "ALTER TABLE `pages` ADD COLUMN `sourcePath` TEXT",
+            "ALTER TABLE `pages` ADD COLUMN `pdfSourcePath` TEXT",
+            "ALTER TABLE `pages` ADD COLUMN `pdfPageIndex` INTEGER"
+        )
+
         fun build(context: Context): FrscanDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 FrscanDatabase::class.java,
                 "frscan.db"
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

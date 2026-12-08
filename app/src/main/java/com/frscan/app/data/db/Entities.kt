@@ -57,7 +57,13 @@ data class PageEntity(
     val thumbPath: String,
     val filterType: String = "ORIGINAL",
     val rotationDegrees: Int = 0,
-    val updatedAt: Long
+    val updatedAt: Long,
+    /** Uncropped, unfiltered image kept by Auto-clean so the page can be restored (null otherwise). */
+    val sourcePath: String? = null,
+    /** Original imported PDF (content-addressed, shared) this page was rendered from. */
+    val pdfSourcePath: String? = null,
+    /** Zero-based page number inside [pdfSourcePath]. */
+    val pdfPageIndex: Int? = null
 )
 
 data class DocumentWithMeta(

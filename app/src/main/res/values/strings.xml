@@ -123,7 +123,6 @@
     <string name="export_failed">Export failed. Please try again.</string>
 
     <!-- Settings -->
-    <string name="appearance_section">Appearance &amp; Language</string>
     <string name="language_label">Language</string>
     <string name="lang_system">System default</string>
     <string name="lang_arabic">العربية</string>
@@ -132,7 +131,6 @@
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
-    <string name="behavior_section">Scanner &amp; PDF Defaults</string>
     <string name="auto_open_scanner">Open scanner on launch</string>
     <string name="auto_open_scanner_desc">Jump straight to scanning when opening Frscan</string>
     <string name="default_pdf_size">Default PDF page size</string>
@@ -141,8 +139,6 @@
     <string name="scanner_mode_direct">Direct camera (no auto-flip)</string>
     <string name="scanner_mode_desc">Switch to Direct Camera if scanned pages are rotated 180° upside down — keeps original orientation and auto-crops locally.</string>
     <string name="storage_section">Storage</string>
-    <string name="documents_storage">Documents: %s</string>
-    <string name="temp_cache_storage">Temporary cache: %s</string>
     <string name="clear_temp_cache">Clear temporary cache</string>
     <string name="cache_cleared">Temporary cache cleared</string>
     <string name="privacy_section">Privacy &amp; Offline Guarantee</string>
@@ -177,7 +173,6 @@
     <string name="biometric_unavailable">Set up a fingerprint or screen lock in Android Settings first.</string>
 
     <!-- Developer Profile -->
-    <string name="developer_section">Developer</string>
     <string name="developer_name">Ahmed Saleh</string>
     <string name="developer_role">Android &amp; Software Engineer</string>
     <string name="developer_website">Website</string>
@@ -272,4 +267,46 @@
     <!-- Open-source licenses -->
     <string name="open_source_licenses">Open-source licenses</string>
     <string name="open_source_licenses_intro">Frscan includes the following open-source components. Each is used under the license shown.</string>
+    <!-- Photo import choice (v1.6) -->
+    <plurals name="import_choice_title">
+        <item quantity="one">Import %d photo</item>
+        <item quantity="other">Import %d photos</item>
+    </plurals>
+    <string name="import_choice_subtitle">Choose how Frscan should handle them.</string>
+    <string name="import_choice_clean">Auto-clean</string>
+    <string name="import_choice_clean_desc">Finds the page edges, straightens the page and sharpens the text. You can undo it for any page in the editor.</string>
+    <string name="import_choice_as_is">Import as-is</string>
+    <string name="import_choice_as_is_desc">Keeps every photo exactly as it is. You can crop or filter pages later.</string>
+    <string name="import_choice_remember">Remember my choice</string>
+    <string name="import_choice_remember_hint">You can change this any time in Settings.</string>
+    <string name="undo_auto_clean">Undo auto-clean</string>
+    <string name="auto_clean_undone">Original photo restored. Crop it yourself or keep it as it is.</string>
+    <string name="import_cancelled">Import cancelled</string>
+
+    <!-- Processing animation (v1.6) -->
+    <string name="processing_page_of">Page %1$d of %2$d</string>
+    <string name="processing_stage_preparing">Reading the image</string>
+    <string name="processing_stage_detecting">Finding the page edges</string>
+    <string name="processing_stage_cropping">Straightening the page</string>
+    <string name="processing_stage_enhancing">Sharpening the text</string>
+    <string name="processing_stage_orientation">Checking the page direction</string>
+    <string name="processing_stage_flipped">Turned the right way up</string>
+    <string name="processing_stage_pdf">Opening PDF page %1$d of %2$d</string>
+    <string name="processing_stage_composing">Combining both sides</string>
+    <string name="processing_stage_done">Done</string>
+    <!-- Settings layout (v1.6) -->
+    <string name="settings_general">General</string>
+    <string name="settings_scanning">Scanning and import</string>
+    <string name="settings_export">Export</string>
+    <string name="settings_about">About</string>
+    <string name="settings_offline_title">Works fully offline</string>
+    <string name="settings_footer">Frscan %s</string>
+    <string name="storage_documents_label">Documents</string>
+    <string name="storage_cache_value">Currently using %s</string>
+    <string name="default_pdf_size_desc">A4 fits photos on a standard page. Auto keeps each page at its own size. Pages imported from a PDF always keep their original size.</string>
+    <string name="import_mode_label">Photo import</string>
+    <string name="import_mode_ask">Ask every time</string>
+    <string name="import_mode_clean">Always auto-clean</string>
+    <string name="import_mode_as_is">Always import as-is</string>
+    <string name="import_mode_desc">Applies to photos from the gallery, the direct camera and other apps. Smart scanner pages are already cleaned by the scanner.</string>
 </resources>

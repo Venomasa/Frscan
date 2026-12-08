@@ -49,7 +49,9 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -67,7 +69,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -116,14 +117,17 @@ import com.frscan.app.R
 import com.frscan.app.data.db.DocumentWithMeta
 import com.frscan.app.data.db.FolderEntity
 import com.frscan.app.data.db.PageEntity
+import com.frscan.app.data.prefs.ImportCleanMode
+import com.frscan.app.data.prefs.ImportCleanMode.Companion.rememberedAutoClean
 import com.frscan.app.data.prefs.ScannerMode
-import com.frscan.app.data.storage.PreparedCropSource
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.engine.ScannerLauncher
+import com.frscan.app.ui.prepareExternalLaunch
 import com.frscan.app.ui.components.ExportSheet
 import com.frscan.app.ui.components.FallbackCaptureDialog
 import com.frscan.app.ui.components.IdCardFlowSheet
-import com.frscan.app.ui.components.ManualCropDialog
+import com.frscan.app.ui.components.ImportCleanChoiceSheet
+import com.frscan.app.ui.components.ProcessingOverlay
 import com.frscan.app.ui.viewmodel.HomeEvent
 import com.frscan.app.ui.viewmodel.HomeViewModel
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
@@ -164,6 +168,7 @@ fun HomeScreen(
     val query by viewModel.query.collectAsState()
     val prefs by viewModel.prefs.collectAsState()
     val isBusy by viewModel.busy.collectAsState()
+    val importProgress by viewModel.importProgress.collectAsState()
 
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var showCreateFolder by remember { mutableStateOf(false) }
@@ -175,25 +180,9 @@ fun HomeScreen(
     var mergeTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
     var deleteTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
     var exportDoc by remember { mutableStateOf<Pair<DocumentWithMeta, List<PageEntity>>?>(null) }
-    var pendingCropPath by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingCropQuadValues by rememberSaveable { mutableStateOf<FloatArray?>(null) }
-    val pendingCropSource: PreparedCropSource? = remember(pendingCropPath, pendingCropQuadValues) {
-        val path = pendingCropPath ?: return@remember null
-        val file = File(path)
-        if (!file.exists()) return@remember null
-        val q = pendingCropQuadValues
-        val quad = if (q != null && q.size == 8) {
-            com.frscan.app.engine.NormalizedQuad(
-                topLeftX = q[0], topLeftY = q[1],
-                topRightX = q[2], topRightY = q[3],
-                bottomRightX = q[4], bottomRightY = q[5],
-                bottomLeftX = q[6], bottomLeftY = q[7]
-            )
-        } else {
-            com.frscan.app.engine.NormalizedQuad()
-        }
-        PreparedCropSource(file, quad)
-    }
+    // Photos waiting for the Auto-clean / As-is choice ("\n"-joined URIs, survives rotation)
+    var pendingCleanUris by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCleanLockPortrait by rememberSaveable { mutableStateOf(false) }
     var importMenuExpanded by remember { mutableStateOf(false) }
 
     var showIdCardSheet by rememberSaveable { mutableStateOf(false) }
@@ -212,22 +201,6 @@ fun HomeScreen(
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var autoLaunchedOnce by rememberSaveable { mutableStateOf(false) }
 
-    fun setPendingCrop(prepared: PreparedCropSource?) {
-        if (prepared == null) {
-            pendingCropPath = null
-            pendingCropQuadValues = null
-        } else {
-            pendingCropPath = prepared.tempFile.absolutePath
-            val q = prepared.detectedQuad
-            pendingCropQuadValues = floatArrayOf(
-                q.topLeftX, q.topLeftY,
-                q.topRightX, q.topRightY,
-                q.bottomRightX, q.bottomRightY,
-                q.bottomLeftX, q.bottomLeftY
-            )
-        }
-    }
-
     fun timestampLabel(): String = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
 
     fun handleIncomingUris(
@@ -241,20 +214,27 @@ fun HomeScreen(
         if (uris.isEmpty()) return
         when (target) {
             ScanTarget.DOCUMENT -> {
-                // For single gallery photo or Direct Camera capture: detect edges & open 4-corner crop immediately
-                if (autoEnhance && uris.size == 1) {
-                    viewModel.prepareTempCrop(uris.first(), lockPortrait = lockPortrait)
-                } else {
-                    val title = context.getString(R.string.default_scan_title, timestampLabel())
-                    viewModel.createDocumentFromUris(
-                        title = title,
-                        uris = uris,
-                        autoEnhance = autoEnhance,
-                        applyExif = applyExif,
-                        lockPortrait = lockPortrait,
-                        fromSmartScanner = fromSmartScanner
-                    )
+                // Photos (gallery, Direct Camera, shared) can be auto-cleaned; ML Kit pages are
+                // already cropped by the scanner. Ask unless the user remembered a choice.
+                var clean = autoEnhance
+                if (autoEnhance) {
+                    val remembered = prefs.importCleanMode.rememberedAutoClean()
+                    if (remembered == null) {
+                        pendingCleanLockPortrait = lockPortrait
+                        pendingCleanUris = uris.joinToString("\n")
+                        return
+                    }
+                    clean = remembered
                 }
+                val title = context.getString(R.string.default_scan_title, timestampLabel())
+                viewModel.createDocumentFromUris(
+                    title = title,
+                    uris = uris,
+                    autoEnhance = clean,
+                    applyExif = applyExif,
+                    lockPortrait = lockPortrait,
+                    fromSmartScanner = fromSmartScanner
+                )
             }
             ScanTarget.ID_FRONT -> {
                 idFrontUriStr = uris.first().toString()
@@ -330,7 +310,7 @@ fun HomeScreen(
         val tempFile = storage.createCameraTempFile()
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
         pendingCameraUriStr = uri.toString()
-        cameraLauncher.launch(uri)
+        cameraLauncher.launch(uri, context.prepareExternalLaunch())
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -381,7 +361,7 @@ fun HomeScreen(
             pageLimit = pageLimit,
             galleryImportAllowed = true,
             onIntentReady = { sender ->
-                mlKitLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                mlKitLauncher.launch(IntentSenderRequest.Builder(sender).build(), context.prepareExternalLaunch())
             },
             onUnavailable = {
                 showFallbackDialog = true
@@ -393,7 +373,6 @@ fun HomeScreen(
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
-                is HomeEvent.CropReady -> setPendingCrop(event.source)
                 is HomeEvent.OpenDocument -> latestOpenDocument(event.docId)
                 is HomeEvent.Message -> launch {
                     snackbarHostState.showSnackbar(event.message.resolve(context))
@@ -597,73 +576,37 @@ fun HomeScreen(
                 .padding(innerPadding)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Folder chips row
+                // Folder chips row: one shared chip shape so All, folders and New folder line up
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     item {
-                        FilterChip(
+                        FolderChip(
+                            label = stringResource(R.string.all_documents),
+                            icon = Icons.Default.Inventory2,
                             selected = activeFolderId == null,
-                            onClick = { viewModel.selectFolder(null) },
-                            label = { Text(stringResource(R.string.all_documents)) }
+                            onClick = { viewModel.selectFolder(null) }
                         )
                     }
                     items(folders, key = { it.id }) { folder ->
                         val isSelected = activeFolderId == folder.id
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outline
-                                }
-                            ),
-                            modifier = Modifier
-                                .height(32.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .combinedClickable(
-                                    onClick = {
-                                        viewModel.selectFolder(if (isSelected) null else folder.id)
-                                    },
-                                    onLongClick = { manageFolderTarget = folder }
-                                )
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = folder.name,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.onSecondaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
+                        FolderChip(
+                            label = folder.name,
+                            icon = Icons.Default.Folder,
+                            selected = isSelected,
+                            onClick = { viewModel.selectFolder(if (isSelected) null else folder.id) },
+                            onLongClick = { manageFolderTarget = folder }
+                        )
                     }
                     item {
-                        FilterChip(
+                        FolderChip(
+                            label = stringResource(R.string.new_folder),
+                            icon = Icons.Default.CreateNewFolder,
                             selected = false,
-                            onClick = { showCreateFolder = true },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.CreateNewFolder,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = { Text(stringResource(R.string.new_folder)) }
+                            outlinedAccent = true,
+                            onClick = { showCreateFolder = true }
                         )
                     }
                 }
@@ -727,7 +670,10 @@ fun HomeScreen(
                 }
             }
 
-            if (isBusy) {
+            val progress = importProgress
+            if (progress != null) {
+                ProcessingOverlay(progress = progress, onCancel = { viewModel.cancelImport() })
+            } else if (isBusy) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -927,24 +873,28 @@ fun HomeScreen(
         )
     }
 
-    pendingCropSource?.let { cropSource ->
-        ManualCropDialog(
-            imagePath = cropSource.tempFile.absolutePath,
-            rotationDegrees = 0,
-            initialQuad = cropSource.detectedQuad,
-            onDismiss = {
-                cropSource.tempFile.delete()
-                setPendingCrop(null)
-            },
-            onApplyCrop = { chosenQuad ->
-                setPendingCrop(null)
-                val title = context.getString(R.string.default_scan_title, timestampLabel())
-                viewModel.createDocumentFromCroppedFile(
-                    title = title,
-                    sourceFile = cropSource.tempFile,
-                    quad = chosenQuad
+    pendingCleanUris?.let { joined ->
+        val uris = remember(joined) {
+            joined.split("\n").mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+        }
+        ImportCleanChoiceSheet(
+            photoCount = uris.size,
+            onChoose = { autoClean, rememberChoice ->
+                pendingCleanUris = null
+                if (rememberChoice) {
+                    viewModel.setImportCleanMode(
+                        if (autoClean) ImportCleanMode.AUTO_CLEAN else ImportCleanMode.AS_IS
+                    )
+                }
+                viewModel.createDocumentFromUris(
+                    title = context.getString(R.string.default_scan_title, timestampLabel()),
+                    uris = uris,
+                    autoEnhance = autoClean,
+                    applyExif = true,
+                    lockPortrait = pendingCleanLockPortrait
                 )
-            }
+            },
+            onDismiss = { pendingCleanUris = null }
         )
     }
 
@@ -1452,4 +1402,63 @@ private fun MoveFolderDialog(
             }
         }
     )
+}
+
+/**
+ * Folder filter chip with a fixed height and a leading icon, used for All, each folder and
+ * New folder so they share one baseline (FilterChip's 48dp touch target used to push it down).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FolderChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    outlinedAccent: Boolean = false
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(10.dp)
+    val content = when {
+        selected -> colors.onSecondaryContainer
+        outlinedAccent -> colors.primary
+        else -> colors.onSurfaceVariant
+    }
+    Surface(
+        shape = shape,
+        color = if (selected) colors.secondaryContainer else colors.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = when {
+                selected -> colors.primary
+                outlinedAccent -> colors.primary.copy(alpha = 0.5f)
+                else -> colors.outline
+            }
+        ),
+        modifier = Modifier
+            .height(36.dp)
+            .clip(shape)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 10.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = if (selected) Icons.Default.Check else icon,
+                contentDescription = null,
+                tint = if (selected) colors.primary else content,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = content,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 }

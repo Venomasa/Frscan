@@ -113,7 +113,13 @@ fun ExportSheet(
             else MinimalPdfWriter.PageSizing.A4
         )
     }
-    var preset by remember { mutableStateOf(CompressionPreset.BALANCED) }
+    // Documents imported from a PDF default to Original so their vector pages stay sharp.
+    var preset by remember {
+        mutableStateOf(
+            if (pages.any { it.pdfSourcePath != null }) CompressionPreset.ORIGINAL
+            else CompressionPreset.BALANCED
+        )
+    }
     var customKbText by remember { mutableStateOf("800") }
     var watermarkEnabled by remember { mutableStateOf(defaultWatermarkOn) }
     val bankPreset = stringResource(R.string.watermark_preset_bank)

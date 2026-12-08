@@ -110,11 +110,23 @@ interface PageDao {
         secondPageTemplate: PageEntity
     ): Boolean {
         val current = getById(originalPageId) ?: return false
-        update(current.copy(rotationDegrees = 0, updatedAt = updatedAt))
+        // The first half is a new image: it no longer matches the Auto-clean source or the PDF page
+        update(
+            current.copy(
+                rotationDegrees = 0,
+                updatedAt = updatedAt,
+                sourcePath = null,
+                pdfSourcePath = null,
+                pdfPageIndex = null
+            )
+        )
         shiftIndicesAfter(current.documentId, current.pageIndex)
         insert(secondPageTemplate.copy(pageIndex = current.pageIndex + 1, updatedAt = updatedAt))
         return true
     }
+
+    @Query("SELECT DISTINCT pdfSourcePath FROM pages WHERE pdfSourcePath IS NOT NULL")
+    suspend fun getReferencedPdfSources(): List<String>
 
     @Query("DELETE FROM pages WHERE id = :pageId")
     suspend fun deleteById(pageId: Long)

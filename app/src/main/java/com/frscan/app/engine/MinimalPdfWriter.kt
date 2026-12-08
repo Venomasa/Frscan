@@ -1,5 +1,8 @@
 package com.frscan.app.engine
 
+import com.frscan.app.engine.pdf.PdfObjectSink
+import com.frscan.app.engine.pdf.PdfPageCopier
+import com.frscan.app.engine.pdf.PdfStream
 import java.io.BufferedOutputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
@@ -280,6 +283,153 @@ object MinimalPdfWriter {
         writeAscii(
             "trailer\n<< /Size ${totalObjects + 1} /Root 1 0 R /Info $infoObjId 0 R >>\nstartxref\n$xrefStart\n%%EOF\n"
         )
+        buffered.flush()
+        return offset
+    }
+
+    /** One page of a mixed export: either a JPEG image page or an original (vector) PDF page. */
+    sealed interface PageContent {
+        class Jpeg(val page: PdfJpegPage) : PageContent
+        class Vector(val copier: PdfPageCopier, val pageIndex: Int, val extraRotation: Int) : PageContent
+    }
+
+    /**
+     * Streams a PDF that mixes JPEG image pages with original vector pages copied from imported
+     * PDFs ([PdfPageCopier]). Object numbers are allocated on the fly and the page tree is written
+     * last, so peak memory stays at one page. Vector pages keep their own page size (no margins).
+     */
+    fun writeMixedPdfStreaming(
+        output: OutputStream,
+        pageCount: Int,
+        pageSizing: PageSizing,
+        title: String = "Frscan Document",
+        pageProvider: (pageIndex: Int) -> PageContent
+    ): Long {
+        require(pageCount > 0) { "Cannot write an empty PDF" }
+
+        val buffered = BufferedOutputStream(output, 16 * 1024)
+        var offset = 0L
+        val offsets = HashMap<Int, Long>()
+        var nextNum = 3 // 1 = Catalog, 2 = Pages
+
+        fun writeAscii(text: String) {
+            val bytes = text.toByteArray(StandardCharsets.US_ASCII)
+            buffered.write(bytes)
+            offset += bytes.size
+        }
+
+        fun writeBytes(bytes: ByteArray) {
+            buffered.write(bytes)
+            offset += bytes.size
+        }
+
+        val sink = object : PdfObjectSink {
+            override fun allocate(): Int = nextNum++
+
+            override fun writeObject(num: Int, body: ByteArray) {
+                offsets[num] = offset
+                writeAscii("$num 0 obj\n")
+                writeBytes(body)
+                writeAscii("\nendobj\n")
+            }
+
+            override fun writeStreamObject(num: Int, dictBytes: ByteArray, stream: PdfStream) {
+                offsets[num] = offset
+                writeAscii("$num 0 obj\n")
+                writeBytes(dictBytes)
+                writeAscii("\nstream\n")
+                val counting = object : OutputStream() {
+                    override fun write(b: Int) {
+                        buffered.write(b)
+                        offset++
+                    }
+
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        buffered.write(b, off, len)
+                        offset += len
+                    }
+                }
+                stream.source.copyTo(counting, stream.dataPos, stream.dataLength)
+                writeAscii("\nendstream\nendobj\n")
+            }
+        }
+
+        writeAscii("%PDF-1.7\n")
+        writeBytes(byteArrayOf('%'.code.toByte(), 0xE2.toByte(), 0xE3.toByte(), 0xCF.toByte(), 0xD3.toByte(), '\n'.code.toByte()))
+
+        offsets[1] = offset
+        writeAscii("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+
+        val kids = ArrayList<Int>(pageCount)
+        for (idx in 0 until pageCount) {
+            when (val content = pageProvider(idx)) {
+                is PageContent.Vector -> {
+                    kids += content.copier.copyPage(content.pageIndex, content.extraRotation, parentNum = 2, sink = sink)
+                }
+                is PageContent.Jpeg -> {
+                    val page = content.page
+                    val pageObjId = sink.allocate()
+                    val contentObjId = sink.allocate()
+                    val imageObjId = sink.allocate()
+                    kids += pageObjId
+                    val jpegMeta = inspectJpeg(page.jpegBytes)
+                    val imgWidth = max(1, jpegMeta?.width ?: page.pixelWidth)
+                    val imgHeight = max(1, jpegMeta?.height ?: page.pixelHeight)
+                    val bpc = jpegMeta?.bitsPerComponent ?: 8
+                    val (colorSpace, decodeEntry) = when (jpegMeta?.components) {
+                        1 -> "/DeviceGray" to ""
+                        4 -> "/DeviceCMYK" to if (jpegMeta.hasAdobeApp14) " /Decode [1 0 1 0 1 0 1 0]" else ""
+                        else -> "/DeviceRGB" to ""
+                    }
+                    val (pageW, pageH, drawW, drawH, drawX, drawY) = computePageGeometry(imgWidth, imgHeight, pageSizing)
+                    val contentBytes = String.format(
+                        Locale.US,
+                        "q\n%.2f 0 0 %.2f %.2f %.2f cm\n/Im0 Do\nQ\n",
+                        drawW, drawH, drawX, drawY
+                    ).toByteArray(StandardCharsets.US_ASCII)
+
+                    offsets[pageObjId] = offset
+                    writeAscii(
+                        String.format(
+                            Locale.US,
+                            "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n",
+                            pageObjId, pageW, pageH, imageObjId, contentObjId
+                        )
+                    )
+                    offsets[contentObjId] = offset
+                    writeAscii("$contentObjId 0 obj\n<< /Length ${contentBytes.size} >>\nstream\n")
+                    writeBytes(contentBytes)
+                    writeAscii("\nendstream\nendobj\n")
+                    offsets[imageObjId] = offset
+                    writeAscii(
+                        "$imageObjId 0 obj\n<< /Type /XObject /Subtype /Image /Width $imgWidth /Height $imgHeight /ColorSpace $colorSpace$decodeEntry /BitsPerComponent $bpc /Filter /DCTDecode /Length ${page.jpegBytes.size} >>\nstream\n"
+                    )
+                    writeBytes(page.jpegBytes)
+                    writeAscii("\nendstream\nendobj\n")
+                }
+            }
+        }
+
+        offsets[2] = offset
+        writeAscii("2 0 obj\n<< /Type /Pages /Kids [${kids.joinToString(" ") { "$it 0 R" }}] /Count ${kids.size} >>\nendobj\n")
+
+        val infoObjId = sink.allocate()
+        offsets[infoObjId] = offset
+        writeAscii("$infoObjId 0 obj\n<< /Producer (Frscan) /Title ${formatPdfTextString(title)} >>\nendobj\n")
+
+        val size = nextNum
+        val xrefStart = offset
+        writeAscii("xref\n0 $size\n")
+        writeAscii("0000000000 65535 f \n")
+        for (id in 1 until size) {
+            val off = offsets[id]
+            if (off != null) {
+                writeAscii(String.format(Locale.US, "%010d 00000 n \n", off))
+            } else {
+                writeAscii("0000000000 00001 f \n")
+            }
+        }
+        writeAscii("trailer\n<< /Size $size /Root 1 0 R /Info $infoObjId 0 R >>\nstartxref\n$xrefStart\n%%EOF\n")
         buffered.flush()
         return offset
     }

@@ -41,6 +41,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.frscan.app.data.prefs.LocaleHelper
@@ -48,6 +50,7 @@ import com.frscan.app.data.prefs.ThemeMode
 import com.frscan.app.data.prefs.UserPreferences
 import com.frscan.app.engine.BiometricAvailability
 import com.frscan.app.engine.BiometricLockHelper
+import com.frscan.app.ui.ExternalLaunchHost
 import com.frscan.app.ui.FrscanNavHost
 import com.frscan.app.ui.theme.FrscanTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,7 +61,7 @@ sealed interface IncomingSharePayload {
     data class Pdf(val uri: Uri) : IncomingSharePayload
 }
 
-class MainActivity : FragmentActivity() {
+class MainActivity : FragmentActivity(), ExternalLaunchHost {
 
     companion object {
         const val ACTION_QUICK_SCAN = "com.frscan.app.ACTION_QUICK_SCAN"
@@ -81,6 +84,11 @@ class MainActivity : FragmentActivity() {
     private var backgroundedAtElapsedMs: Long = 0L
     private var hasEvaluatedColdStartLock: Boolean = false
     private var hasUnlockedThisSession: Boolean = false
+
+    /** Last insets applied while not frozen; replayed while an external scanner opens. */
+    private var lastAppliedInsets: WindowInsetsCompat? = null
+    private var insetsFrozen = false
+    private val unfreezeInsetsRunnable = Runnable { unfreezeInsets() }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(LocaleHelper.wrapContext(newBase))
@@ -126,6 +134,14 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
+            val applied = if (insetsFrozen) {
+                lastAppliedInsets ?: insets
+            } else {
+                insets.also { lastAppliedInsets = it }
+            }
+            ViewCompat.onApplyWindowInsets(view, applied)
+        }
 
         if (savedInstanceState != null) {
             isLocked = savedInstanceState.getBoolean(KEY_IS_LOCKED, false)
@@ -269,6 +285,32 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    override fun prepareExternalLaunch() {
+        if (lastAppliedInsets == null) return
+        insetsFrozen = true
+        // Safety net: if the external activity never covers us, stop replaying old insets.
+        window.decorView.removeCallbacks(unfreezeInsetsRunnable)
+        window.decorView.postDelayed(unfreezeInsetsRunnable, 2500L)
+    }
+
+    private fun unfreezeInsets() {
+        window.decorView.removeCallbacks(unfreezeInsetsRunnable)
+        if (!insetsFrozen) return
+        insetsFrozen = false
+        ViewCompat.requestApplyInsets(window.decorView)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Covered by the scanner: keep the freeze until we are back (cancel the safety net)
+        if (insetsFrozen) window.decorView.removeCallbacks(unfreezeInsetsRunnable)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        unfreezeInsets()
     }
 
     override fun onNewIntent(intent: Intent) {

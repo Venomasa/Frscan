@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
-    <img src="https://img.shields.io/badge/Download-APK%2011.22%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Download-APK%2011.28%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.5.0-0F172A?style=flat-square" alt="Version 1.5.0" />
+  <img src="https://img.shields.io/badge/Version-1.6.0-0F172A?style=flat-square" alt="Version 1.6.0" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -31,6 +31,10 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
     <td>Detects smart-scanner pages that arrive upside down (common with Arabic text), confirms each one on-device with bundled Arabic and English Tesseract OCR models, and turns it upright non-destructively with a one-tap Undo.</td>
   </tr>
   <tr>
+    <td width="270"><img src="docs/icons/auto-clean.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Auto-Clean or As-Is Photo Import</strong></td>
+    <td>Choose per import (or remember once) whether photos are auto-cropped and enhanced or kept exactly as they are. Auto-cleaned pages keep the original photo, so Undo auto-clean restores it in one tap. A step-by-step processing animation shows edge detection, straightening, and enhancement as they happen.</td>
+  </tr>
+  <tr>
     <td width="270"><img src="docs/icons/crop.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Edge Detection &amp; 4-Corner Crop</strong></td>
     <td>Detects document boundaries using median border sampling, Sobel edges, and Convex Hull 4-corner fitting, with an interactive perspective cropper featuring a live magnifier loupe.</td>
   </tr>
@@ -40,7 +44,7 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/compress.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Exact Target-Size PDF Compression</strong></td>
-    <td>Streams pages through a custom pure-Kotlin PDF 1.4 <code>/DCTDecode</code> writer with stepped presets for under 500 KB, 1 MB, 2 MB, or a custom KB budget.</td>
+    <td>Streams pages through a custom pure-Kotlin PDF writer (<code>/DCTDecode</code> JPEG pass-through) with stepped presets for under 500 KB, 1 MB, 2 MB, or a custom KB budget.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/watermark.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Protective Diagonal Watermarks</strong></td>
@@ -48,7 +52,7 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/pdf-import.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Import Existing PDFs</strong></td>
-    <td>Renders existing PDF files locally at 300 DPI via <code>PdfRenderer</code> so you can compress large PDFs, apply watermarks, reorder, or remove pages without external tools. Open PDFs straight from a file manager too.</td>
+    <td>Opens existing PDFs locally to reorder, merge, compress, watermark, or remove pages without external tools. Untouched pages are exported as the original PDF pages, so text and vector drawings (including SVG artwork) stay sharp. Open PDFs straight from a file manager too.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/share-in.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>System Share Target</strong></td>
@@ -91,15 +95,16 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
 - **UI:** Kotlin `2.0.21`, Jetpack Compose (Material 3), Navigation Compose, Coil
 - **Storage:** Room (SQLite) + Jetpack DataStore Preferences + scoped internal file storage (`filesDir/scans/`)
 - **Image & PDF Engines (pure Kotlin / Android framework):**
-  - `MinimalPdfWriter`: pure-Kotlin PDF 1.4 JPEG pass-through writer (`/DCTDecode`, exact byte-offset `xref`)
+  - `MinimalPdfWriter`: pure-Kotlin streaming PDF writer (`/DCTDecode` JPEG pass-through, exact byte-offset `xref`) that can mix in vector pages
+  - `PdfDocumentReader` &amp; `PdfPageCopier`: pure-Kotlin PDF parser (xref tables and streams, object streams, broken-xref repair) that copies imported pages verbatim into exported PDFs
   - `AutoDocumentDetector`: median border contrast + Sobel edges + Convex Hull 4-corner fitting
   - `PerspectiveCropEngine`: 4-point warp via `android.graphics.Matrix.setPolyToPoly`
   - `RedactEngine` &amp; `BookSplitEngine`: irreversible blackout/mosaic redaction and RTL/LTR spread splitting
   - `ImageFilterEngine`: non-destructive `ColorMatrix` filters (Original, Enhanced, B&W Crisp, Grayscale)
-  - `PdfImportEngine`: local page rendering via `android.graphics.pdf.PdfRenderer`
+  - `PdfImportEngine`: local page previews via `android.graphics.pdf.PdfRenderer`, keeping the source PDF for vector export
   - `TextOrientationDetector`: deskewed baseline-asymmetry voting that settles upright and text-free pages in milliseconds
-- **On-device OCR (the only native code):** Tesseract `5.5.1` via Tesseract4Android with `tessdata_fast` Arabic + English models, used solely by `PageOrientationCorrector` to confirm upside-down pages before flipping them (`arm64-v8a` and `armeabi-v7a`)
   - `UpdateChecker` &amp; `ReleaseNotesParser`: dynamic SemVer + Markdown release notes parser for GitHub Releases
+- **On-device OCR (the only native code):** Tesseract `5.5.1` via Tesseract4Android with `tessdata_fast` Arabic + English models, used solely by `PageOrientationCorrector` to confirm upside-down pages before flipping them (`arm64-v8a` and `armeabi-v7a`)
 - **Build:** AGP `8.5.2`, `compileSdk 34`, `minSdk 24`, R8 code + resource shrinking
 
 ---

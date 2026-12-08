@@ -26,6 +26,44 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.6.0",
+            date = "2026-12-07",
+            summaryEn = "Imported PDFs keep their sharp text and drawings when you save or share them, photo imports let you choose Auto-clean or As-is, every scan shows its progress, and Settings got a cleaner layout.",
+            summaryAr = "ملفات PDF المستوردة تحتفظ بوضوح النصوص والرسومات عند الحفظ أو المشاركة، واستيراد الصور يخيّرك بين التنظيف التلقائي أو الاستيراد كما هي، وكل عملية مسح تعرض خطواتها أمامك، مع تنظيم أنيق جديد لصفحة الإعدادات.",
+            addedEn = listOf(
+                "Choose Auto-clean or Import as-is when importing one or many photos, with a Remember my choice option",
+                "Undo auto-clean for any page in the editor to get the original photo back, then crop it yourself or keep it",
+                "A clear step-by-step animation while photos, scans and PDFs are processed, with page progress and a Cancel button",
+                "New Photo import setting to always ask, always auto-clean or always import as-is"
+            ),
+            addedAr = listOf(
+                "اختيار التنظيف التلقائي أو الاستيراد كما هي عند استيراد صورة أو أكثر، مع خيار تذكّر اختياري",
+                "زر إلغاء التنظيف لأي صفحة داخل المحرر لاستعادة الصورة الأصلية ثم قصها بنفسك أو تركها كما هي",
+                "عرض متحرك واضح لخطوات معالجة الصور والمسح وملفات PDF مع عداد الصفحات وزر إلغاء",
+                "إعداد جديد لاستيراد الصور: اسألني كل مرة أو تنظيف تلقائي دائمًا أو استيراد كما هي دائمًا"
+            ),
+            improvedEn = listOf(
+                "Pages imported from a PDF are saved and shared as the original PDF pages, so text and vector drawings stay sharp at any zoom",
+                "Documents imported from a PDF now default to Original quality when exporting",
+                "Settings reorganized into clear groups with simple rows and choice dialogs",
+                "Folder chips (All, folders and New folder) now line up evenly with matching icons"
+            ),
+            improvedAr = listOf(
+                "صفحات PDF المستوردة تُحفظ وتُشارك كصفحات PDF الأصلية، فتبقى النصوص والرسومات المتجهة واضحة مهما كبّرت",
+                "المستندات المستوردة من PDF تبدأ بجودة الأصل تلقائيًا عند التصدير",
+                "إعادة تنظيم الإعدادات في مجموعات واضحة بصفوف بسيطة ونوافذ اختيار",
+                "أزرار المجلدات (الكل والمجلدات ومجلد جديد) أصبحت على نفس الخط وبأيقونات متناسقة"
+            ),
+            fixedEn = listOf(
+                "Fixed PDF drawings and SVG graphics turning blurry or into flat images after editing, saving or sharing",
+                "Reduced the screen jump when opening the scanner or camera"
+            ),
+            fixedAr = listOf(
+                "إصلاح تحول رسومات PDF وعناصر SVG إلى صور مشوشة أو مسطحة بعد التعديل أو الحفظ أو المشاركة",
+                "تقليل اهتزاز الشاشة عند فتح الماسح أو الكاميرا"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.5.0",
             date = "2026-12-07",
             summaryEn = "Automatically fixes upside-down Arabic and English pages, adds one-tap Undo and Flip All, and makes saving, sharing, and importing smoother and safer.",

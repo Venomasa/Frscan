@@ -8,7 +8,12 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import com.frscan.app.data.storage.ImportProgress
+import com.frscan.app.data.storage.ImportProgressListener
+import com.frscan.app.data.storage.ImportStage
 import com.frscan.app.data.storage.ScanFileStorage
+import com.frscan.app.engine.pdf.FilePdfSource
+import com.frscan.app.engine.pdf.PdfDocumentReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -29,7 +34,12 @@ data class ImportedPdfData(
     val title: String,
     val pageFiles: List<File>,
     val totalPageCount: Int = pageFiles.size,
-    val wasTruncated: Boolean = false
+    val wasTruncated: Boolean = false,
+    /**
+     * The original PDF kept in the content-addressed store when its pages can be copied as
+     * vector pages on export (null when the file is encrypted or our reader cannot parse it).
+     */
+    val vectorSourcePath: String? = null
 )
 
 class PdfImportEngine(
@@ -65,32 +75,31 @@ class PdfImportEngine(
 
     /**
      * Renders up to [MAX_IMPORT_PAGES] pages of an existing PDF URI into temporary JPEGs one page
-     * at a time using Android's built-in PdfRenderer in print mode. Automatically falls back to a
-     * local seekable temp file for non-seekable pipe URIs (Gmail, Telegram, Drive, Outlook).
+     * at a time using Android's built-in PdfRenderer in print mode. The PDF is first copied to a
+     * seekable temp file (works for pipe URIs from Gmail, Telegram, Drive, Outlook); that copy is
+     * kept in the PDF store when its pages can later be exported as untouched vector pages.
      */
-    suspend fun renderPdfPages(pdfUri: Uri): ImportedPdfData? = withContext(Dispatchers.IO) {
+    suspend fun renderPdfPages(
+        pdfUri: Uri,
+        progress: ImportProgressListener? = null
+    ): ImportedPdfData? = withContext(Dispatchers.IO) {
         val displayTitle = resolveDisplayTitle(pdfUri)
         val outFiles = mutableListOf<File>()
         var stagedPdfFile: File? = null
         var pfd: ParcelFileDescriptor? = null
+        var keptSource: File? = null
+        var keptIsNew = false
+        var success = false
 
         try {
-            val opened = openSeekablePdf(pdfUri) ?: return@withContext null
-            pfd = opened.first
-            stagedPdfFile = opened.second
+            val staged = stagePdfToTempFile(pdfUri) ?: return@withContext null
+            stagedPdfFile = staged
+            pfd = ParcelFileDescriptor.open(staged, ParcelFileDescriptor.MODE_READ_ONLY)
 
             val renderer = try {
                 PdfRenderer(pfd)
             } catch (_: SecurityException) {
                 throw PdfPasswordProtectedException()
-            } catch (_: IOException) {
-                // Direct PFD wasn't seekable (pipe-backed content URI); copy to seekable temp file
-                if (stagedPdfFile != null) throw IOException("Temp PDF file could not be opened")
-                runCatching { pfd.close() }
-                val fallback = stagePdfToTempFile(pdfUri) ?: return@withContext null
-                stagedPdfFile = fallback
-                pfd = ParcelFileDescriptor.open(fallback, ParcelFileDescriptor.MODE_READ_ONLY)
-                PdfRenderer(pfd)
             }
 
             var totalPageCount = 0
@@ -99,36 +108,20 @@ class PdfImportEngine(
                 val pageCount = totalPageCount.coerceAtMost(MAX_IMPORT_PAGES)
                 if (pageCount <= 0) return@withContext null
 
+                if (isVectorCopyable(staged, totalPageCount)) {
+                    runCatching { storage.storePdfSource(staged) }.getOrNull()?.let { (file, isNew) ->
+                        keptSource = file
+                        keptIsNew = isNew
+                    }
+                }
+
                 for (i in 0 until pageCount) {
                     currentCoroutineContext().ensureActive()
-                    val page = renderer.openPage(i)
-                    try {
-                        val (w, h) = computeRenderDimensions(page.width, page.height)
-
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        try {
-                            Canvas(bmp).drawColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-
-                            val tempFile = File(
-                                storage.cameraTempDir,
-                                "pdf_p${i}_${UUID.randomUUID().toString().take(8)}.jpg"
-                            )
-                            val compressed = FileOutputStream(tempFile).use { out ->
-                                val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 98, out)
-                                out.flush()
-                                ok
-                            }
-                            if (!compressed) {
-                                tempFile.delete()
-                                throw IOException("Failed to compress rendered PDF page $i")
-                            }
-                            outFiles += tempFile
-                        } finally {
-                            bmp.recycle()
-                        }
-                    } finally {
-                        page.close()
+                    val tempFile = renderPage(renderer, i)
+                    outFiles += tempFile
+                    if (progress != null) {
+                        val preview = storage.writeProgressPreview(tempFile)
+                        progress.onProgress(ImportProgress(i, pageCount, ImportStage.RENDERING_PDF, preview))
                     }
                 }
             } finally {
@@ -136,43 +129,70 @@ class PdfImportEngine(
             }
 
             if (outFiles.isEmpty()) return@withContext null
+            success = true
             ImportedPdfData(
                 title = displayTitle,
                 pageFiles = outFiles,
                 totalPageCount = totalPageCount,
-                wasTruncated = totalPageCount > MAX_IMPORT_PAGES
+                wasTruncated = totalPageCount > MAX_IMPORT_PAGES,
+                vectorSourcePath = keptSource?.absolutePath
             )
         } catch (ce: CancellationException) {
-            outFiles.forEach { it.delete() }
             throw ce
         } catch (pe: PdfPasswordProtectedException) {
-            outFiles.forEach { it.delete() }
             throw pe
         } catch (_: Throwable) {
-            outFiles.forEach { it.delete() }
             null
         } finally {
+            if (!success) {
+                outFiles.forEach { it.delete() }
+                if (keptIsNew) keptSource?.delete()
+            }
             runCatching { pfd?.close() }
             stagedPdfFile?.delete()
         }
     }
 
-    private fun openSeekablePdf(pdfUri: Uri): Pair<ParcelFileDescriptor, File?>? {
-        val directPfd = runCatching { context.contentResolver.openFileDescriptor(pdfUri, "r") }.getOrNull()
-        if (directPfd != null && directPfd.statSize > 0L) {
-            return directPfd to null
+    private fun renderPage(renderer: PdfRenderer, index: Int): File {
+        val page = renderer.openPage(index)
+        try {
+            val (w, h) = computeRenderDimensions(page.width, page.height)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            try {
+                Canvas(bmp).drawColor(Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+
+                val tempFile = File(
+                    storage.cameraTempDir,
+                    "pdf_p${index}_${UUID.randomUUID().toString().take(8)}.jpg"
+                )
+                val compressed = FileOutputStream(tempFile).use { out ->
+                    val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 98, out)
+                    out.flush()
+                    ok
+                }
+                if (!compressed) {
+                    tempFile.delete()
+                    throw IOException("Failed to compress rendered PDF page $index")
+                }
+                return tempFile
+            } finally {
+                bmp.recycle()
+            }
+        } finally {
+            page.close()
         }
-        runCatching { directPfd?.close() }
-        val staged = stagePdfToTempFile(pdfUri) ?: return null
-        val stagedPfd = runCatching {
-            ParcelFileDescriptor.open(staged, ParcelFileDescriptor.MODE_READ_ONLY)
-        }.getOrNull()
-        if (stagedPfd == null) {
-            staged.delete()
-            return null
-        }
-        return stagedPfd to staged
     }
+
+    /**
+     * True when our pure-Kotlin reader can walk the PDF (not encrypted, same page count as
+     * PdfRenderer), so its pages can be copied verbatim into exported PDFs.
+     */
+    private fun isVectorCopyable(file: File, rendererPageCount: Int): Boolean = runCatching {
+        PdfDocumentReader(FilePdfSource(file)).use { reader ->
+            !reader.isEncrypted && reader.pages.size == rendererPageCount
+        }
+    }.getOrDefault(false)
 
     private fun stagePdfToTempFile(pdfUri: Uri): File? {
         val tempPdf = File(storage.cameraTempDir, "pdf_src_${UUID.randomUUID().toString().take(10)}.pdf")
