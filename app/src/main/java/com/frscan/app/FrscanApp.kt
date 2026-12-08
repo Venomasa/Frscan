@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import com.frscan.app.widget.FrscanWidgetProvider
 
-/** Pages the upside-down auto-fix flipped during the latest import, offered for one-tap undo. */
+/** Pages the orientation auto-fix turned during the latest import, offered for one-tap undo. */
 data class OrientationNotice(
     val docId: Long,
     val pageIds: List<Long>,

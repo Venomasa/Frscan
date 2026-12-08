@@ -174,10 +174,16 @@ private fun PreviewStage(progress: ImportProgress) {
         progress.stage in setOf(ImportStage.ENHANCING, ImportStage.ORIENTATION, ImportStage.SAVING)
     val shownPath = if (showResult) progress.resultPreviewPath else progress.previewPath
 
-    val flipRotation by animateFloatAsState(
-        targetValue = if (progress.flipped) 180f else 0f,
+    // 270 animates as a quarter turn back; sideways turns shrink so the page stays in its frame
+    val turnRotation by animateFloatAsState(
+        targetValue = if (progress.turnDegrees == 270) -90f else progress.turnDegrees.toFloat(),
         animationSpec = tween(700, easing = FastOutSlowInEasing),
-        label = "flip"
+        label = "turn"
+    )
+    val turnScale by animateFloatAsState(
+        targetValue = if (progress.turnDegrees % 180 != 0) 0.75f else 1f,
+        animationSpec = tween(700, easing = FastOutSlowInEasing),
+        label = "turnScale"
     )
 
     if (shownPath == null) {
@@ -196,7 +202,11 @@ private fun PreviewStage(progress: ImportProgress) {
                 path = path,
                 stage = progress.stage,
                 quad = if (isSource) progress.quad else null,
-                modifier = Modifier.graphicsLayer { rotationZ = flipRotation }
+                modifier = Modifier.graphicsLayer {
+                    rotationZ = turnRotation
+                    scaleX = turnScale
+                    scaleY = turnScale
+                }
             )
         }
     }
@@ -366,7 +376,7 @@ private fun stageLabelRes(progress: ImportProgress): Int = when (progress.stage)
     ImportStage.CROPPING -> R.string.processing_stage_cropping
     ImportStage.ENHANCING -> R.string.processing_stage_enhancing
     ImportStage.ORIENTATION ->
-        if (progress.flipped) R.string.processing_stage_flipped else R.string.processing_stage_orientation
+        if (progress.turnDegrees != 0) R.string.processing_stage_flipped else R.string.processing_stage_orientation
     ImportStage.RENDERING_PDF -> R.string.processing_stage_pdf
     ImportStage.COMPOSING -> R.string.processing_stage_composing
     ImportStage.SAVING -> R.string.processing_stage_done

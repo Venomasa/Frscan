@@ -278,7 +278,7 @@ fun DocumentScreen(
             val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
             val uris = scanResult?.pages?.map { it.imageUri }.orEmpty()
             if (uris.isNotEmpty()) {
-                viewModel.appendPages(uris, autoEnhance = false, applyExif = false, fromSmartScanner = true)
+                viewModel.appendPages(uris, autoEnhance = false, applyExif = false)
             }
         }
     }

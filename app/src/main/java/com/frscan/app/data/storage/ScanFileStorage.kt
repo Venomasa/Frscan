@@ -197,12 +197,12 @@ class ScanFileStorage(private val context: Context) {
             var rotation = 0
             if (orientation != null) {
                 reporter?.report(ImportStage.ORIENTATION, preview, resultPreview, quad)
-                if (orientation.shouldRotate180(base)) {
-                    rotation = 180
-                    reporter?.report(ImportStage.ORIENTATION, preview, resultPreview, quad, flipped = true)
+                rotation = orientation.detectRotation(base)
+                if (rotation != 0) {
+                    reporter?.report(ImportStage.ORIENTATION, preview, resultPreview, quad, turnDegrees = rotation)
                 }
             }
-            reporter?.report(ImportStage.SAVING, preview, resultPreview, quad, flipped = rotation == 180)
+            reporter?.report(ImportStage.SAVING, preview, resultPreview, quad, turnDegrees = rotation)
 
             val targetFilter = if (autoEnhance) PageFilterType.ENHANCED else PageFilterType.ORIGINAL
             written += origFile

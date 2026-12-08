@@ -236,16 +236,16 @@ class HomeViewModel(
     }
 
     /**
-     * @param fromSmartScanner true for ML Kit Document Scanner output, which is the only source the
-     *   upside-down auto-fix inspects (gallery uses EXIF, Direct Camera locks portrait).
+     * Every photo source (smart scanner, gallery, Direct Camera, shared images) goes through the
+     * orientation auto-fix when it is enabled: pages photographed sideways or returned upside down
+     * are turned upright non-destructively and can be undone from the snackbar.
      */
     fun createDocumentFromUris(
         title: String,
         uris: List<Uri>,
         autoEnhance: Boolean = false,
         applyExif: Boolean = true,
-        lockPortrait: Boolean = false,
-        fromSmartScanner: Boolean = false
+        lockPortrait: Boolean = false
     ) {
         runImportJob(UiMessage.Text(R.string.scan_failed), paced = uris.size == 1) { progress ->
             val outcome = repository.createDocumentFromUris(
@@ -255,7 +255,7 @@ class HomeViewModel(
                 autoEnhance = autoEnhance,
                 applyExif = applyExif,
                 lockPortrait = lockPortrait,
-                detectOrientation = fromSmartScanner && prefs.value.autoFixOrientation,
+                detectOrientation = prefs.value.autoFixOrientation,
                 progress = progress
             )
             if (outcome == null) {
@@ -467,9 +467,9 @@ class DocumentViewModel(
         }
     }
 
-    /** Reverts an upside-down auto-fix by flipping the affected pages back. */
+    /** Reverts the import orientation auto-fix (any turn) by showing the pages as captured. */
     fun undoOrientationFix(pageIds: List<Long>) {
-        runSerializedMutation { repository.rotatePages(docId, pageIds, deltaDegrees = 180) }
+        runSerializedMutation { repository.resetPagesRotation(docId, pageIds) }
     }
 
     fun applyFilter(pageId: Long, filterType: PageFilterType) {
@@ -523,8 +523,7 @@ class DocumentViewModel(
         uris: List<Uri>,
         autoEnhance: Boolean = false,
         applyExif: Boolean = true,
-        lockPortrait: Boolean = false,
-        fromSmartScanner: Boolean = false
+        lockPortrait: Boolean = false
     ) {
         val failure = UiMessage.Text(R.string.add_pages_failed)
         val paced = uris.size == 1
@@ -536,7 +535,7 @@ class DocumentViewModel(
                     autoEnhance = autoEnhance,
                     applyExif = applyExif,
                     lockPortrait = lockPortrait,
-                    detectOrientation = fromSmartScanner && prefs.value.autoFixOrientation,
+                    detectOrientation = prefs.value.autoFixOrientation,
                     progress = progressTracker.listener(paced)
                 )
                 progressTracker.finish(paced)

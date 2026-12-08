@@ -35,8 +35,8 @@ data class ImportProgress(
     val resultPreviewPath: String? = null,
     /** Detected document corners, normalized to [previewPath]. */
     val quad: NormalizedQuad? = null,
-    /** True once the upside-down check decided to flip this page. */
-    val flipped: Boolean = false
+    /** Clockwise turn (0, 90, 180, 270) the orientation check decided for this page. */
+    val turnDegrees: Int = 0
 )
 
 /** Receives import progress; suspending so the UI can pace a single-photo animation. */
@@ -51,7 +51,7 @@ interface PageStageReporter {
         previewPath: String?,
         resultPreviewPath: String? = null,
         quad: NormalizedQuad? = null,
-        flipped: Boolean = false
+        turnDegrees: Int = 0
     )
 }
 

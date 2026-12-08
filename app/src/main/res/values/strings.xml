@@ -243,11 +243,11 @@
     <string name="page_content_desc">Page %d</string>
 
     <!-- Orientation auto-fix -->
-    <string name="auto_fix_orientation">Fix upside-down pages</string>
-    <string name="auto_fix_orientation_desc">Checks smart-scanner pages on your device and turns upside-down Arabic or English pages the right way up</string>
+    <string name="auto_fix_orientation">Turn pages the right way up</string>
+    <string name="auto_fix_orientation_desc">Checks new pages on your device and turns sideways or upside-down Arabic and English pages the right way up</string>
     <plurals name="orientation_fixed_count">
-        <item quantity="one">Turned %d upside-down page the right way up</item>
-        <item quantity="other">Turned %d upside-down pages the right way up</item>
+        <item quantity="one">Turned %d page the right way up</item>
+        <item quantity="other">Turned %d pages the right way up</item>
     </plurals>
     <string name="rotate_all_180">Flip all 180°</string>
     <plurals name="rotated_all_count">

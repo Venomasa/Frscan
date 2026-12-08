@@ -218,8 +218,7 @@ fun HomeScreen(
         target: ScanTarget,
         autoEnhance: Boolean,
         applyExif: Boolean,
-        lockPortrait: Boolean = false,
-        fromSmartScanner: Boolean = false
+        lockPortrait: Boolean = false
     ) {
         if (uris.isEmpty()) return
         when (target) {
@@ -242,8 +241,7 @@ fun HomeScreen(
                     uris = uris,
                     autoEnhance = clean,
                     applyExif = applyExif,
-                    lockPortrait = lockPortrait,
-                    fromSmartScanner = fromSmartScanner
+                    lockPortrait = lockPortrait
                 )
             }
             ScanTarget.ID_FRONT -> {
@@ -279,8 +277,7 @@ fun HomeScreen(
                 uris = uris,
                 target = activeScanTarget,
                 autoEnhance = false,
-                applyExif = false,
-                fromSmartScanner = true
+                applyExif = false
             )
         }
     }

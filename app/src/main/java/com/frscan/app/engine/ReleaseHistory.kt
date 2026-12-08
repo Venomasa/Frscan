@@ -26,6 +26,28 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.7.1",
+            date = "2026-12-08",
+            summaryEn = "Better automatic cropping and pages photographed sideways are turned the right way up.",
+            summaryAr = "قص تلقائي أدق، والصفحات المصورة على جنبها تتعدل للاتجاه الصحيح.",
+            improvedEn = listOf(
+                "Pages from the gallery and the camera are now turned the right way up too, not only scanner pages"
+            ),
+            improvedAr = listOf(
+                "صور المعرض والكاميرا أصبحت تتعدل للاتجاه الصحيح أيضًا، وليس صفحات الماسح فقط"
+            ),
+            fixedEn = listOf(
+                "Auto-clean now cuts along the edge of the paper instead of cutting into a table on the page",
+                "Auto-clean now crops pages that fill almost the whole photo",
+                "Pages photographed sideways are turned upright automatically"
+            ),
+            fixedAr = listOf(
+                "التنظيف التلقائي أصبح يقص على حافة الورقة بدلًا من القص داخل جدول في الصفحة",
+                "التنظيف التلقائي أصبح يقص الصفحات التي تملأ الصورة تقريبًا",
+                "الصفحات المصورة على جنبها تتعدل تلقائيًا للاتجاه الصحيح"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.7.0",
             date = "2026-12-08",
             summaryEn = "Sign and write on your pages, lock PDFs with a password, back up your documents, and get them back from the trash.",

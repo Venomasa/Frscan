@@ -258,15 +258,15 @@
     <string name="page_content_desc">صفحة %d</string>
 
     <!-- Orientation auto-fix -->
-    <string name="auto_fix_orientation">تصحيح الصفحات المقلوبة</string>
-    <string name="auto_fix_orientation_desc">يفحص صفحات الماسح الذكي على جهازك ويعدل الصفحات العربية أو الإنجليزية المقلوبة تلقائياً</string>
+    <string name="auto_fix_orientation">تعديل اتجاه الصفحات تلقائيًا</string>
+    <string name="auto_fix_orientation_desc">يفحص الصفحات الجديدة على جهازك ويعدل الصفحات العربية أو الإنجليزية المائلة على جنبها أو المقلوبة</string>
     <plurals name="orientation_fixed_count">
         <item quantity="zero">لم يتم تعديل أي صفحة</item>
-        <item quantity="one">تم تعديل اتجاه صفحة مقلوبة</item>
-        <item quantity="two">تم تعديل اتجاه صفحتين مقلوبتين</item>
-        <item quantity="few">تم تعديل اتجاه %d صفحات مقلوبة</item>
-        <item quantity="many">تم تعديل اتجاه %d صفحة مقلوبة</item>
-        <item quantity="other">تم تعديل اتجاه %d صفحة مقلوبة</item>
+        <item quantity="one">تم تعديل اتجاه صفحة واحدة</item>
+        <item quantity="two">تم تعديل اتجاه صفحتين</item>
+        <item quantity="few">تم تعديل اتجاه %d صفحات</item>
+        <item quantity="many">تم تعديل اتجاه %d صفحة</item>
+        <item quantity="other">تم تعديل اتجاه %d صفحة</item>
     </plurals>
     <string name="rotate_all_180">قلب الكل 180°</string>
     <plurals name="rotated_all_count">

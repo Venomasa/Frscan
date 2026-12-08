@@ -16,6 +16,13 @@ enum class TextOrientation {
     NO_TEXT
 }
 
+/** Direction text lines run in on the page as captured. */
+enum class TextAxis {
+    HORIZONTAL,
+    VERTICAL,
+    UNKNOWN
+}
+
 /** A horizontal text band in original (un-deskewed) image rows, [top, bottom). */
 data class TextBand(val top: Int, val bottom: Int)
 
@@ -145,6 +152,180 @@ object TextOrientationDetector {
             }
         }
         return ink
+    }
+
+    /** Columns must be this much more line-structured than rows to call the page sideways. */
+    const val SIDEWAYS_RATIO = 1.4f
+    private const val MIN_LINENESS = 0.25f
+    private const val LONG_RUN_FRACTION = 0.06f
+    private const val AXIS_MARGIN_FRACTION = 0.04f
+    private const val LINENESS_WINDOW_FRACTION = 0.06f
+
+    /**
+     * Line structure of the ink projected onto rows and onto columns. Concentration is
+     * sum(p^2) * bins / n^2 (1.0 = evenly spread); lineness is the share of profile energy at
+     * text-line frequency (profile minus its 6%-window moving average), which ignores large dark
+     * areas such as a strip of desk at the photo border.
+     */
+    data class AxisStats(
+        val rowConcentration: Float,
+        val colConcentration: Float,
+        val rowLineness: Float,
+        val colLineness: Float
+    )
+
+    /**
+     * Decides whether text lines run across (HORIZONTAL) or down (VERTICAL, page photographed
+     * sideways). Table rules and page borders are removed first (ink runs longer than 6% of the
+     * page), then the ink inside [region] (x0, y0, x1, y1; whole image when null) is projected
+     * onto rows and onto columns (+-5 degrees of skew); text lines bunch ink up only along
+     * their own direction.
+     */
+    fun textAxis(ink: BooleanArray, width: Int, height: Int, region: IntArray? = null): TextAxis {
+        val stats = axisStats(ink, width, height, region) ?: return TextAxis.UNKNOWN
+        return axisFromStats(stats)
+    }
+
+    /** Row/column line statistics (see [textAxis]); null when there is too little ink. */
+    fun axisStats(ink: BooleanArray, width: Int, height: Int, region: IntArray? = null): AxisStats? {
+        require(width > 0 && height > 0 && ink.size >= width * height) { "Invalid ink mask" }
+        val rx0 = (region?.get(0) ?: 0).coerceIn(0, width - 1)
+        val ry0 = (region?.get(1) ?: 0).coerceIn(0, height - 1)
+        val rx1 = (region?.get(2) ?: width).coerceIn(rx0 + 1, width)
+        val ry1 = (region?.get(3) ?: height).coerceIn(ry0 + 1, height)
+        val marginX = ((rx1 - rx0) * AXIS_MARGIN_FRACTION).toInt()
+        val marginY = ((ry1 - ry0) * AXIS_MARGIN_FRACTION).toInt()
+        val x0 = rx0 + marginX
+        val x1 = rx1 - marginX
+        val y0 = ry0 + marginY
+        val y1 = ry1 - marginY
+        if (x1 - x0 < 16 || y1 - y0 < 16) return null
+        val keep = ink.copyOf()
+        removeLongRuns(keep, width, height, ((rx1 - rx0) * LONG_RUN_FRACTION).toInt(), horizontal = true)
+        removeLongRuns(keep, width, height, ((ry1 - ry0) * LONG_RUN_FRACTION).toInt(), horizontal = false)
+        var total = 0
+        for (y in y0 until y1) {
+            for (x in x0 until x1) if (keep[y * width + x]) total++
+        }
+        if (total < 200) return null
+        val stride = max(1, ceil(total / MAX_INK_SAMPLES.toDouble()).toInt())
+        val count = (total + stride - 1) / stride
+        val xs = IntArray(count)
+        val ys = IntArray(count)
+        var seen = 0
+        var n = 0
+        for (y in y0 until y1) {
+            for (x in x0 until x1) {
+                if (keep[y * width + x]) {
+                    if (seen % stride == 0 && n < count) {
+                        xs[n] = x
+                        ys[n] = y
+                        n++
+                    }
+                    seen++
+                }
+            }
+        }
+        val rowWindow = max(9, ((y1 - y0) * LINENESS_WINDOW_FRACTION).toInt())
+        val colWindow = max(9, ((x1 - x0) * LINENESS_WINDOW_FRACTION).toInt())
+        var rowC = 0.0
+        var colC = 0.0
+        var rowL = 0.0
+        var colL = 0.0
+        var a = -5
+        while (a <= 5) {
+            val rows = Projection(a.toFloat(), width, height).profile(xs, ys, n, 0, width)
+            // Columns of the page are rows of the page turned 90 degrees
+            val cols = Projection(a.toFloat(), height, width).profile(ys, xs, n, 0, height)
+            rowC = max(rowC, concentration(rows, n))
+            colC = max(colC, concentration(cols, n))
+            rowL = max(rowL, lineness(rows, rowWindow))
+            colL = max(colL, lineness(cols, colWindow))
+            a++
+        }
+        return AxisStats(rowC.toFloat(), colC.toFloat(), rowL.toFloat(), colL.toFloat())
+    }
+
+    /** Pure decision on [AxisStats]: combines the concentration and lineness ratios. */
+    fun axisFromStats(stats: AxisStats): TextAxis {
+        val lineRatio = stats.colLineness / max(stats.rowLineness, 1e-3f)
+        val concRatio = stats.colConcentration / max(stats.rowConcentration, 1e-3f)
+        val sideways = kotlin.math.sqrt(lineRatio * concRatio)
+        return when {
+            sideways >= SIDEWAYS_RATIO && stats.colLineness >= MIN_LINENESS -> TextAxis.VERTICAL
+            sideways < 1f && stats.rowLineness >= MIN_LINENESS -> TextAxis.HORIZONTAL
+            else -> TextAxis.UNKNOWN
+        }
+    }
+
+    private fun concentration(profile: IntArray, n: Int): Double {
+        if (n == 0) return 0.0
+        var first = -1
+        var last = -1
+        var e = 0.0
+        for (i in profile.indices) {
+            val v = profile[i]
+            if (v > 0) {
+                if (first < 0) first = i
+                last = i
+                e += v.toDouble() * v
+            }
+        }
+        val bins = (last - first + 1).coerceAtLeast(1)
+        return e * bins / (n.toDouble() * n)
+    }
+
+    /** Energy of [profile] minus its centered moving average, relative to the average's energy. */
+    internal fun lineness(profile: IntArray, window: Int): Double {
+        val half = window / 2
+        var run = 0L
+        for (i in 0 until min(half, profile.size)) run += profile[i]
+        var detail = 0.0
+        var smooth = 0.0
+        for (i in profile.indices) {
+            val enter = i + half
+            if (enter < profile.size) run += profile[enter]
+            val leave = i - half - 1
+            if (leave >= 0) run -= profile[leave]
+            val s = run.toDouble() / (2 * half + 1)
+            val d = profile[i] - s
+            detail += d * d
+            smooth += s * s
+        }
+        return if (smooth <= 0.0) 0.0 else detail / smooth
+    }
+
+    private fun removeLongRuns(ink: BooleanArray, width: Int, height: Int, maxRun: Int, horizontal: Boolean) {
+        if (maxRun < 2) return
+        val lines = if (horizontal) height else width
+        val len = if (horizontal) width else height
+        for (line in 0 until lines) {
+            var i = 0
+            while (i < len) {
+                val idx = if (horizontal) line * width + i else i * width + line
+                if (!ink[idx]) {
+                    i++
+                    continue
+                }
+                val start = i
+                while (i < len && ink[if (horizontal) line * width + i else i * width + line]) i++
+                if (i - start > maxRun) {
+                    for (k in start until i) ink[if (horizontal) line * width + k else k * width + line] = false
+                }
+            }
+        }
+    }
+
+    /** Rotates an 8-bit luminance image 90 degrees clockwise; the result is [height] wide. */
+    fun rotateLuminance90(luminance: IntArray, width: Int, height: Int): IntArray {
+        val out = IntArray(width * height)
+        for (yr in 0 until width) {
+            val row = yr * height
+            for (xr in 0 until height) {
+                out[row + xr] = luminance[(height - 1 - xr) * width + yr]
+            }
+        }
+        return out
     }
 
     fun analyzeLuminance(luminance: IntArray, width: Int, height: Int): OrientationAnalysis {
@@ -395,6 +576,29 @@ object TextOrientationDetector {
 object OcrOrientationRule {
     const val MIN_CONFIDENCE_GAIN = 15
     const val MIN_ROTATED_CONFIDENCE = 45
+
+    const val MIN_SIDEWAYS_CONFIDENCE = 40
+    const val MIN_SIDEWAYS_GAIN = 8
+
+    /**
+     * For a page whose text runs vertically: returns 90 or 270 (clockwise turn that makes it
+     * upright) or 0 when the evidence is too weak to act on. [confidence90] / [confidence270] are
+     * OCR confidences of the sample turned each way (null when OCR is unavailable); [layoutScore]
+     * is the ascender-asymmetry score of the page turned 90 degrees (> 0 means 90 is upright).
+     */
+    fun chooseSideways(confidence90: Int?, confidence270: Int?, layoutScore: Float): Int {
+        if (confidence90 != null && confidence270 != null) {
+            val best = max(confidence90, confidence270)
+            if (best >= MIN_SIDEWAYS_CONFIDENCE && abs(confidence90 - confidence270) >= MIN_SIDEWAYS_GAIN) {
+                return if (confidence90 >= confidence270) 90 else 270
+            }
+        }
+        return when {
+            layoutScore >= TextOrientationDetector.MIN_SCORE -> 90
+            layoutScore <= -TextOrientationDetector.MIN_SCORE -> 270
+            else -> 0
+        }
+    }
 
     /** True when the 180-degree rotated sample reads clearly better than the page as captured. */
     fun shouldRotate180(confidenceAsIs: Int, confidenceRotated: Int): Boolean {

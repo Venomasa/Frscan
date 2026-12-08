@@ -30,7 +30,7 @@ import java.util.UUID
 /** Result of creating a document from scanner/gallery URIs. */
 data class ImportOutcome(
     val docId: Long,
-    /** Pages stored with rotationDegrees = 180 by the upside-down auto-fix (undoable). */
+    /** Pages turned by the orientation auto-fix at import (undoable). */
     val autoRotatedPageIds: List<Long> = emptyList()
 )
 
@@ -209,15 +209,15 @@ class DocumentRepository(
                 previewPath: String?,
                 resultPreviewPath: String?,
                 quad: NormalizedQuad?,
-                flipped: Boolean
+                turnDegrees: Int
             ) = listener.onProgress(
-                ImportProgress(index, total, stage, previewPath, resultPreviewPath, quad, flipped)
+                ImportProgress(index, total, stage, previewPath, resultPreviewPath, quad, turnDegrees)
             )
         }
 
     private fun rotatedIds(pages: List<PageEntity>, ids: List<Long>): List<Long> {
         return pages.indices
-            .filter { pages[it].rotationDegrees == 180 && it < ids.size }
+            .filter { pages[it].rotationDegrees != 0 && it < ids.size }
             .map { ids[it] }
     }
 
@@ -499,13 +499,21 @@ class DocumentRepository(
      * non-destructively. Used by "Flip all 180" and by the upside-down auto-fix undo.
      */
     suspend fun rotatePages(docId: Long, pageIds: Collection<Long>?, deltaDegrees: Int): Int =
+        setPagesRotation(docId, pageIds) { normalizeRotation(it, deltaDegrees) }
+
+    /** Undoes the import orientation auto-fix: shows the pages exactly as captured again. */
+    suspend fun resetPagesRotation(docId: Long, pageIds: Collection<Long>): Int =
+        setPagesRotation(docId, pageIds) { 0 }
+
+    private suspend fun setPagesRotation(docId: Long, pageIds: Collection<Long>?, newRotation: (Int) -> Int): Int =
         withContext(Dispatchers.IO) {
             val targets = pageDao.getPages(docId).filter { pageIds == null || it.id in pageIds }
             if (targets.isEmpty()) return@withContext 0
             val now = System.currentTimeMillis()
             val updated = mutableListOf<PageEntity>()
             for (page in targets) {
-                val newRot = normalizeRotation(page.rotationDegrees, deltaDegrees)
+                val newRot = newRotation(page.rotationDegrees)
+                if (newRot == page.rotationDegrees) continue
                 val ok = storage.rerenderProcessedPage(
                     originalPath = page.originalPath,
                     processedPath = page.processedPath,
