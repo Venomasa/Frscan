@@ -38,8 +38,6 @@
     <string name="no_folder">No folder</string>
     <string name="export_share">Export &amp; Share</string>
     <string name="delete">Delete</string>
-    <string name="delete_document_title">Delete document?</string>
-    <string name="delete_document_message">This will permanently remove \"%s\" and all its scanned pages from this device.</string>
     <string name="delete_page_title">Delete this page?</string>
     <string name="delete_page_message">This page will be permanently removed from the document.</string>
     <string name="cancel">Cancel</string>
@@ -325,5 +323,91 @@
     <plurals name="kept_originals_removed">
         <item quantity="one">Removed %d original photo</item>
         <item quantity="other">Removed %d original photos</item>
+    </plurals>
+
+    <!-- v1.7.0 -->
+    <string name="add_action">Add</string>
+    <string name="backing_up">Backing up your documents</string>
+    <string name="backup_failed">Backup failed. Nothing was saved.</string>
+    <string name="backup_now">Back up documents</string>
+    <string name="backup_now_desc">Save all documents and folders in one file. The file is not encrypted, so keep it somewhere safe.</string>
+    <string name="backup_progress">%1$d / %2$d</string>
+    <string name="backup_section">Backup</string>
+    <string name="color_black">Black</string>
+    <string name="color_blue">Blue</string>
+    <string name="color_red">Red</string>
+    <string name="color_yellow">Yellow</string>
+    <string name="color_green">Green</string>
+    <string name="color_pink">Pink</string>
+    <string name="export_lock_title">Lock with a password</string>
+    <string name="export_lock_desc">Anyone who opens the PDF will need this password</string>
+    <string name="export_lock_hint">Frscan does not save this password. If it is forgotten, the PDF cannot be opened.</string>
+    <string name="markup">Mark up</string>
+    <string name="markup_title">Sign and mark up</string>
+    <string name="markup_hint_draw">Draw with your finger</string>
+    <string name="markup_hint_arrow">Drag to draw an arrow</string>
+    <string name="markup_hint_text">Tap where the text should go</string>
+    <string name="markup_hint_signature">Tap to place your signature, drag to move it</string>
+    <string name="markup_size">Size</string>
+    <string name="move_to_trash">Move to trash</string>
+    <string name="moved_to_trash">Moved to trash</string>
+    <string name="pin_to_top">Pin to top</string>
+    <string name="unpin">Unpin</string>
+    <string name="pinned">Pinned</string>
+    <string name="restore_backup">Restore from backup</string>
+    <string name="restore_backup_desc">Add the documents from a backup file next to your current ones</string>
+    <string name="restore_failed">Restore failed. Nothing was changed.</string>
+    <string name="restore_not_backup">This file is not a Frscan backup</string>
+    <string name="restoring">Restoring documents</string>
+    <string name="sign">Sign</string>
+    <string name="signature_pad_title">Draw your signature</string>
+    <string name="signature_pad_hint">Sign inside the box. Your signature is saved only on this phone.</string>
+    <string name="signature_redraw">Draw a new signature</string>
+    <string name="sort_by">Sort</string>
+    <string name="sort_updated">Last modified</string>
+    <string name="sort_name">Name</string>
+    <string name="sort_size">Largest first</string>
+    <string name="sort_oldest">Oldest first</string>
+    <string name="text_note_title">Add text</string>
+    <string name="text_note_label">Text</string>
+    <string name="tool_pen">Pen</string>
+    <string name="tool_highlight">Highlight</string>
+    <string name="tool_arrow">Arrow</string>
+    <string name="tool_text">Text</string>
+    <string name="tool_signature">Signature</string>
+    <string name="trash_title">Trash</string>
+    <string name="trash_hint">Deleted documents stay here for 30 days, then they are deleted for good.</string>
+    <string name="trash_empty_title">Trash is empty</string>
+    <string name="trash_empty_message">Deleted documents stay here for 30 days so you can bring them back.</string>
+    <string name="trash_empty_action">Empty trash</string>
+    <string name="trash_empty_confirm_title">Empty the trash?</string>
+    <string name="trash_empty_confirm_message">Every document in the trash will be deleted for good. This cannot be undone.</string>
+    <string name="trash_restore">Restore</string>
+    <string name="trash_restored">Document restored</string>
+    <string name="trash_delete_forever">Delete for good</string>
+    <string name="trash_delete_forever_title">Delete for good?</string>
+    <string name="trash_delete_forever_message">\"%1$s\" will be deleted for good. This cannot be undone.</string>
+    <string name="widget_description">Scan quickly and open your recent documents</string>
+    <string name="widget_recent">Recent</string>
+    <string name="widget_empty">No documents yet</string>
+    <plurals name="backup_done">
+        <item quantity="one">Backed up %d document</item>
+        <item quantity="other">Backed up %d documents</item>
+    </plurals>
+    <plurals name="restore_done">
+        <item quantity="one">Restored %d document</item>
+        <item quantity="other">Restored %d documents</item>
+    </plurals>
+    <plurals name="trash_count">
+        <item quantity="one">%d document</item>
+        <item quantity="other">%d documents</item>
+    </plurals>
+    <plurals name="trash_days_left">
+        <item quantity="one">Deleted for good in %d day</item>
+        <item quantity="other">Deleted for good in %d days</item>
+    </plurals>
+    <plurals name="trash_emptied">
+        <item quantity="one">Deleted %d document for good</item>
+        <item quantity="other">Deleted %d documents for good</item>
     </plurals>
 </resources>

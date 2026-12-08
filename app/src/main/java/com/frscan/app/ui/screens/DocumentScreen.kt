@@ -51,7 +51,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HideSource
 import androidx.compose.material.icons.filled.Image
@@ -124,6 +126,7 @@ import com.frscan.app.data.prefs.ScannerMode
 import com.frscan.app.data.prefs.UserPrefsState
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.engine.ExportFormat
+import com.frscan.app.engine.MarkupTool
 import com.frscan.app.engine.PageFilterType
 import com.frscan.app.engine.ScannerLauncher
 import com.frscan.app.ui.prepareExternalLaunch
@@ -133,6 +136,7 @@ import com.frscan.app.ui.components.BookSplitDialog
 import com.frscan.app.ui.components.ExportSheet
 import com.frscan.app.ui.components.FallbackCaptureDialog
 import com.frscan.app.ui.components.ManualCropDialog
+import com.frscan.app.ui.components.MarkupDialog
 import com.frscan.app.ui.components.RedactDialog
 import com.frscan.app.ui.viewmodel.DocumentEvent
 import com.frscan.app.ui.viewmodel.DocumentViewModel
@@ -177,6 +181,7 @@ fun DocumentScreen(
     var exportFormatDefault by remember { mutableStateOf(ExportFormat.PDF) }
     var deletePageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var cropPageTarget by remember { mutableStateOf<PageEntity?>(null) }
+    var markupPageTarget by remember { mutableStateOf<Pair<PageEntity, MarkupTool>?>(null) }
     var redactPageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var splitPageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var showFallbackDialog by remember { mutableStateOf(false) }
@@ -704,6 +709,22 @@ fun DocumentScreen(
                             }
                             item {
                                 EditorDockButton(
+                                    icon = Icons.Default.Draw,
+                                    label = stringResource(R.string.sign),
+                                    enabled = !isProcessing,
+                                    onClick = { markupPageTarget = currentPage to MarkupTool.SIGNATURE }
+                                )
+                            }
+                            item {
+                                EditorDockButton(
+                                    icon = Icons.Default.Gesture,
+                                    label = stringResource(R.string.markup),
+                                    enabled = !isProcessing,
+                                    onClick = { markupPageTarget = currentPage to MarkupTool.PEN }
+                                )
+                            }
+                            item {
+                                EditorDockButton(
                                     icon = Icons.Default.HideSource,
                                     label = stringResource(R.string.redact),
                                     enabled = !isProcessing,
@@ -959,6 +980,20 @@ fun DocumentScreen(
             onApplyCrop = { quad ->
                 cropPageTarget = null
                 viewModel.applyManualCrop(target.id, quad)
+            }
+        )
+    }
+
+    markupPageTarget?.let { (target, startTool) ->
+        MarkupDialog(
+            imagePath = target.originalPath,
+            rotationDegrees = target.rotationDegrees,
+            storage = storage,
+            initialTool = startTool,
+            onDismiss = { markupPageTarget = null },
+            onApply = { markups ->
+                markupPageTarget = null
+                viewModel.applyMarkup(target.id, markups)
             }
         )
     }

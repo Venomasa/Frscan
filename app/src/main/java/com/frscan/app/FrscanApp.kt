@@ -1,6 +1,8 @@
 package com.frscan.app
 
 import android.app.Application
+import com.frscan.app.data.backup.BackupManager
+import com.frscan.app.data.backup.UriStreams
 import com.frscan.app.data.db.FrscanDatabase
 import com.frscan.app.data.prefs.UserPreferences
 import com.frscan.app.data.prefs.UserPrefsState
@@ -14,10 +16,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.frscan.app.widget.FrscanWidgetProvider
 
 /** Pages the upside-down auto-fix flipped during the latest import, offered for one-tap undo. */
 data class OrientationNotice(
@@ -37,6 +45,8 @@ class AppContainer(application: Application, appScope: CoroutineScope) {
     val repository: DocumentRepository by lazy { DocumentRepository(database, storage, orientationCorrector) }
     val exportEngine: PdfExportEngine by lazy { PdfExportEngine(application, storage) }
     val pdfImportEngine: PdfImportEngine by lazy { PdfImportEngine(application, storage) }
+    val backupManager: BackupManager by lazy { BackupManager(database, storage) }
+    val uriStreams: UriStreams by lazy { UriStreams(application) }
     val availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
     val orientationNotice = MutableStateFlow<OrientationNotice?>(null)
 }
@@ -54,6 +64,23 @@ class FrscanApp : Application() {
         container.prefsState
         appScope.launch {
             container.repository.cleanOrphanedTempFiles()
+        }
+        keepWidgetInSync()
+    }
+
+    /** Redraws the home screen widget when documents change or the app lock is switched. */
+    @OptIn(FlowPreview::class)
+    private fun keepWidgetInSync() {
+        appScope.launch {
+            runCatching {
+                combine(
+                    container.database.documentDao().observeChangeToken(),
+                    container.prefsState.map { it.biometricLockEnabled }.distinctUntilChanged()
+                ) { token, locked -> "$token|$locked" }
+                    .distinctUntilChanged()
+                    .debounce(400)
+                    .collect { FrscanWidgetProvider.refresh(this@FrscanApp) }
+            }
         }
     }
 }

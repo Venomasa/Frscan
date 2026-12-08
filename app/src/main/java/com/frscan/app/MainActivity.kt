@@ -66,6 +66,17 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
     companion object {
         const val ACTION_QUICK_SCAN = "com.frscan.app.ACTION_QUICK_SCAN"
         const val ACTION_QUICK_ID_CARD = "com.frscan.app.ACTION_QUICK_ID_CARD"
+        /** Opens one document (home screen widget); the id travels in [EXTRA_DOCUMENT_ID]. */
+        const val ACTION_OPEN_DOCUMENT = "com.frscan.app.ACTION_OPEN_DOCUMENT"
+        const val EXTRA_DOCUMENT_ID = "com.frscan.app.extra.DOCUMENT_ID"
+        private const val OPEN_DOCUMENT_PREFIX = "$ACTION_OPEN_DOCUMENT:"
+
+        /** Document id carried by a pending "open document" action, or null. */
+        fun parseOpenDocumentAction(action: String?): Long? =
+            action?.takeIf { it.startsWith(OPEN_DOCUMENT_PREFIX) }
+                ?.removePrefix(OPEN_DOCUMENT_PREFIX)
+                ?.toLongOrNull()
+                ?.takeIf { it > 0 }
         private const val LOCK_TIMEOUT_MS = 20_000L
         private const val KEY_IS_LOCKED = "state_is_locked"
         private const val KEY_BG_ELAPSED = "state_bg_elapsed"
@@ -348,6 +359,12 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
         val action = intent.action
         if (action == ACTION_QUICK_SCAN || action == ACTION_QUICK_ID_CARD) {
             pendingShortcutAction.value = action
+            intent.action = null
+            return
+        }
+        if (action == ACTION_OPEN_DOCUMENT) {
+            val docId = intent.getLongExtra(EXTRA_DOCUMENT_ID, -1L)
+            if (docId > 0) pendingShortcutAction.value = "$OPEN_DOCUMENT_PREFIX$docId"
             intent.action = null
             return
         }

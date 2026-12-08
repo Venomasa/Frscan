@@ -12,6 +12,9 @@ interface FolderDao {
     @Query("SELECT * FROM folders ORDER BY createdAt ASC")
     fun observeAll(): Flow<List<FolderEntity>>
 
+    @Query("SELECT * FROM folders ORDER BY createdAt ASC")
+    suspend fun getAll(): List<FolderEntity>
+
     @Insert
     suspend fun insert(folder: FolderEntity): Long
 
@@ -26,17 +29,54 @@ interface FolderDao {
 interface DocumentDao {
     @Query(
         """
-        SELECT d.id, d.title, d.folderId, d.createdAt, d.updatedAt, d.isIdCard,
+        SELECT d.id, d.title, d.folderId, d.createdAt, d.updatedAt, d.isIdCard, d.isPinned, d.deletedAt,
             (SELECT COUNT(*) FROM pages p WHERE p.documentId = d.id) AS pageCount,
             (SELECT p.thumbPath FROM pages p WHERE p.documentId = d.id ORDER BY p.pageIndex ASC LIMIT 1) AS coverThumbPath,
             COALESCE((SELECT p.updatedAt FROM pages p WHERE p.documentId = d.id ORDER BY p.pageIndex ASC LIMIT 1), d.updatedAt) AS coverUpdatedAt
         FROM documents d
-        WHERE (:folderId IS NULL OR d.folderId = :folderId)
+        WHERE d.deletedAt IS NULL
+          AND (:folderId IS NULL OR d.folderId = :folderId)
           AND (:query = '' OR d.title LIKE '%' || :query || '%' ESCAPE '\')
-        ORDER BY d.updatedAt DESC
+        ORDER BY d.isPinned DESC, d.updatedAt DESC
         """
     )
     fun observeDocuments(folderId: Long?, query: String): Flow<List<DocumentWithMeta>>
+
+    @Query(
+        """
+        SELECT d.id, d.title, d.folderId, d.createdAt, d.updatedAt, d.isIdCard, d.isPinned, d.deletedAt,
+            (SELECT COUNT(*) FROM pages p WHERE p.documentId = d.id) AS pageCount,
+            (SELECT p.thumbPath FROM pages p WHERE p.documentId = d.id ORDER BY p.pageIndex ASC LIMIT 1) AS coverThumbPath,
+            COALESCE((SELECT p.updatedAt FROM pages p WHERE p.documentId = d.id ORDER BY p.pageIndex ASC LIMIT 1), d.updatedAt) AS coverUpdatedAt
+        FROM documents d
+        WHERE d.deletedAt IS NOT NULL
+        ORDER BY d.deletedAt DESC
+        """
+    )
+    fun observeTrash(): Flow<List<DocumentWithMeta>>
+
+    @Query("SELECT id FROM documents WHERE deletedAt IS NOT NULL")
+    suspend fun getTrashIds(): List<Long>
+
+    @Query("SELECT id FROM documents WHERE deletedAt IS NOT NULL AND deletedAt < :cutoff")
+    suspend fun getTrashIdsOlderThan(cutoff: Long): List<Long>
+
+    @Query("UPDATE documents SET deletedAt = :deletedAt WHERE id = :docId")
+    suspend fun setDeletedAt(docId: Long, deletedAt: Long?)
+
+    @Query("UPDATE documents SET isPinned = :pinned WHERE id = :docId")
+    suspend fun setPinned(docId: Long, pinned: Boolean)
+
+    /** Most recently changed documents outside the trash (home screen widget). */
+    @Query("SELECT * FROM documents WHERE deletedAt IS NULL ORDER BY isPinned DESC, updatedAt DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int): List<DocumentEntity>
+
+    /** Emits whenever any document changes, for refreshing the widget. */
+    @Query("SELECT COUNT(*) || ':' || COALESCE(MAX(updatedAt), 0) || ':' || COALESCE(SUM(isPinned), 0) || ':' || COALESCE(SUM(deletedAt IS NOT NULL), 0) FROM documents")
+    fun observeChangeToken(): Flow<String>
+
+    @Query("SELECT * FROM documents WHERE deletedAt IS NULL ORDER BY createdAt ASC")
+    suspend fun getAllActive(): List<DocumentEntity>
 
     @Query("SELECT id FROM documents")
     suspend fun getAllDocumentIds(): List<Long>

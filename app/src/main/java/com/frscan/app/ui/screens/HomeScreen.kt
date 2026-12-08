@@ -39,6 +39,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Check
@@ -56,9 +57,14 @@ import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
+import com.frscan.app.data.prefs.DocumentSort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -179,7 +185,6 @@ fun HomeScreen(
     var renameTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
     var moveTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
     var mergeTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
-    var deleteTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
     var exportDoc by remember { mutableStateOf<Pair<DocumentWithMeta, List<PageEntity>>?>(null) }
     // Photos waiting for the Auto-clean / As-is choice ("\n"-joined URIs, survives rotation)
     var pendingCleanUris by rememberSaveable { mutableStateOf<String?>(null) }
@@ -188,6 +193,7 @@ fun HomeScreen(
     var pendingPasswordPdfUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPasswordWrong by rememberSaveable { mutableStateOf(false) }
     var importMenuExpanded by remember { mutableStateOf(false) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
 
     var showIdCardSheet by rememberSaveable { mutableStateOf(false) }
     var idFrontUriStr by rememberSaveable { mutableStateOf<String?>(null) }
@@ -389,6 +395,14 @@ fun HomeScreen(
                     pendingPasswordWrong = event.wrongPassword
                     pendingPasswordPdfUri = event.uri.toString()
                 }
+                is HomeEvent.MovedToTrash -> launch {
+                    val result = snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.moved_to_trash),
+                        actionLabel = context.getString(R.string.undo),
+                        duration = SnackbarDuration.Long
+                    )
+                    if (result == SnackbarResult.ActionPerformed) viewModel.restoreFromTrash(event.docId)
+                }
             }
         }
     }
@@ -423,6 +437,13 @@ fun HomeScreen(
             MainActivity.ACTION_QUICK_ID_CARD -> {
                 onConsumeShortcut()
                 showIdCardSheet = true
+            }
+            else -> {
+                val docId = MainActivity.parseOpenDocumentAction(pendingShortcutAction)
+                if (docId != null) {
+                    onConsumeShortcut()
+                    onOpenDocument(docId)
+                }
             }
         }
     }
@@ -476,6 +497,35 @@ fun HomeScreen(
                     actions = {
                         IconButton(onClick = { searchExpanded = true }) {
                             Icon(Icons.Default.Search, contentDescription = stringResource(R.string.search))
+                        }
+                        Box {
+                            IconButton(onClick = { sortMenuExpanded = true }) {
+                                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = stringResource(R.string.sort_by))
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false }
+                            ) {
+                                listOf(
+                                    DocumentSort.UPDATED to R.string.sort_updated,
+                                    DocumentSort.NAME to R.string.sort_name,
+                                    DocumentSort.SIZE to R.string.sort_size,
+                                    DocumentSort.OLDEST to R.string.sort_oldest
+                                ).forEach { (option, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(label)) },
+                                        trailingIcon = {
+                                            if (prefs.documentSort == option) {
+                                                Icon(Icons.Default.Check, contentDescription = null)
+                                            }
+                                        },
+                                        onClick = {
+                                            sortMenuExpanded = false
+                                            viewModel.setDocumentSort(option)
+                                        }
+                                    )
+                                }
+                            }
                         }
                         IconButton(onClick = { viewModel.toggleGridView(!prefs.viewAsGrid) }) {
                             Icon(
@@ -647,7 +697,8 @@ fun HomeScreen(
                                         if (pages.isNotEmpty()) exportDoc = doc to pages
                                     }
                                 },
-                                onDelete = { deleteTarget = doc }
+                                onTogglePin = { viewModel.setPinned(doc.id, !doc.isPinned) },
+                                onDelete = { viewModel.moveToTrash(doc.id) }
                             )
                         }
                     }
@@ -671,7 +722,8 @@ fun HomeScreen(
                                         if (pages.isNotEmpty()) exportDoc = doc to pages
                                     }
                                 },
-                                onDelete = { deleteTarget = doc }
+                                onTogglePin = { viewModel.setPinned(doc.id, !doc.isPinned) },
+                                onDelete = { viewModel.moveToTrash(doc.id) }
                             )
                         }
                     }
@@ -860,27 +912,6 @@ fun HomeScreen(
         )
     }
 
-    deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text(stringResource(R.string.delete_document_title)) },
-            text = { Text(stringResource(R.string.delete_document_message, target.title)) },
-            confirmButton = {
-                Button(onClick = {
-                    viewModel.deleteDocument(target.id)
-                    deleteTarget = null
-                }) {
-                    Text(stringResource(R.string.delete))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
-        )
-    }
-
     pendingPasswordPdfUri?.let { uriStr ->
         PdfPasswordDialog(
             wrongPassword = pendingPasswordWrong,
@@ -1006,9 +1037,9 @@ private fun DocumentListCard(
     onMove: () -> Unit,
     onMerge: () -> Unit,
     onExport: () -> Unit,
+    onTogglePin: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
 
     Card(
@@ -1037,12 +1068,15 @@ private fun DocumentListCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = doc.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (doc.isPinned) PinBadge()
+                    Text(
+                        text = doc.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 val pagesText = pluralStringResource(R.plurals.pages_count, doc.pageCount, doc.pageCount)
                 val dateStr = DateUtils.getRelativeTimeSpanString(
                     doc.updatedAt,
@@ -1070,6 +1104,8 @@ private fun DocumentListCard(
                     onRename = onRename,
                     onMove = onMove,
                     onMerge = onMerge,
+                    isPinned = doc.isPinned,
+                    onTogglePin = onTogglePin,
                     onDelete = onDelete
                 )
             }
@@ -1086,6 +1122,7 @@ private fun DocumentGridCard(
     onMove: () -> Unit,
     onMerge: () -> Unit,
     onExport: () -> Unit,
+    onTogglePin: () -> Unit,
     onDelete: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -1113,12 +1150,15 @@ private fun DocumentGridCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = doc.title,
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (doc.isPinned) PinBadge()
+                        Text(
+                            text = doc.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     val pagesText = pluralStringResource(R.plurals.pages_count, doc.pageCount, doc.pageCount)
                     Text(
                         text = pagesText,
@@ -1138,12 +1178,26 @@ private fun DocumentGridCard(
                         onRename = onRename,
                         onMove = onMove,
                         onMerge = onMerge,
+                        isPinned = doc.isPinned,
+                        onTogglePin = onTogglePin,
                         onDelete = onDelete
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun PinBadge() {
+    Icon(
+        imageVector = Icons.Default.PushPin,
+        contentDescription = stringResource(R.string.pinned),
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier
+            .padding(end = 4.dp)
+            .size(14.dp)
+    )
 }
 
 @Composable
@@ -1187,9 +1241,21 @@ private fun DocumentOverflowMenu(
     onRename: () -> Unit,
     onMove: () -> Unit,
     onMerge: () -> Unit,
+    isPinned: Boolean,
+    onTogglePin: () -> Unit,
     onDelete: () -> Unit
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text(stringResource(if (isPinned) R.string.unpin else R.string.pin_to_top)) },
+            leadingIcon = {
+                Icon(if (isPinned) Icons.Outlined.PushPin else Icons.Default.PushPin, contentDescription = null)
+            },
+            onClick = {
+                onDismiss()
+                onTogglePin()
+            }
+        )
         DropdownMenuItem(
             text = { Text(stringResource(R.string.export_share)) },
             leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
@@ -1225,7 +1291,7 @@ private fun DocumentOverflowMenu(
             )
         }
         DropdownMenuItem(
-            text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
+            text = { Text(stringResource(R.string.move_to_trash), color = MaterialTheme.colorScheme.error) },
             leadingIcon = {
                 Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
             },

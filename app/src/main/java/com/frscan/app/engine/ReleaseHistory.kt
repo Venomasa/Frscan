@@ -26,6 +26,32 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.7.0",
+            date = "2026-12-08",
+            summaryEn = "Sign and write on your pages, lock PDFs with a password, back up your documents, and get them back from the trash.",
+            summaryAr = "وقّع واكتب على صفحاتك، واقفل ملفات PDF بكلمة مرور، وخذ نسخة احتياطية من مستنداتك، واسترجعها من سلة المحذوفات.",
+            addedEn = listOf(
+                "Sign your pages with your own signature",
+                "Write, highlight, draw and add arrows on any page",
+                "Lock a PDF with a password when you save or share it",
+                "Back up all your documents to one file and restore them on any phone",
+                "Deleted documents go to the trash and can be restored for 30 days",
+                "Home screen widget to scan quickly and open recent documents",
+                "Pin important documents to the top of the list",
+                "Sort documents by name, date or size"
+            ),
+            addedAr = listOf(
+                "وقّع على صفحاتك بتوقيعك الخاص",
+                "اكتب وظلّل وارسم وأضف أسهمًا على أي صفحة",
+                "اقفل ملف PDF بكلمة مرور عند الحفظ أو المشاركة",
+                "خذ نسخة احتياطية من كل مستنداتك في ملف واحد واسترجعها على أي هاتف",
+                "المستندات المحذوفة تذهب إلى سلة المحذوفات ويمكن استعادتها خلال 30 يومًا",
+                "أداة على الشاشة الرئيسية للمسح بسرعة وفتح آخر المستندات",
+                "ثبّت المستندات المهمة في أعلى القائمة",
+                "رتّب المستندات حسب الاسم أو التاريخ أو الحجم"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.6.1",
             date = "2026-12-08",
             summaryEn = "Open PDFs that have a password, import bigger PDFs, and free up space on your phone.",

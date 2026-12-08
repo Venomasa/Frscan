@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
-    <img src="https://img.shields.io/badge/Download-APK%2011.30%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Download-APK%2011.40%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.6.1-0F172A?style=flat-square" alt="Version 1.6.1" />
+  <img src="https://img.shields.io/badge/Version-1.7.0-0F172A?style=flat-square" alt="Version 1.7.0" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -69,6 +69,30 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   <tr>
     <td width="270"><img src="docs/icons/merge.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Merge, Split &amp; Selective Export</strong></td>
     <td>Combine documents, export just the current page from the viewer, select specific pages in grid view to export or extract into a new document, and organize with folders.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/signature.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Sign &amp; Mark Up Pages</strong></td>
+    <td>Draw your signature once and place it on any page, or add text, highlights, arrows and pen notes. Changes are baked into the page image.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/pdf-lock.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Password-Protected PDF Export</strong></td>
+    <td>Lock exported or shared PDFs with a password using standard AES-256 PDF encryption that opens in any PDF reader. The password is never stored.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/backup.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Backup &amp; Restore</strong></td>
+    <td>Save every document, page and folder into one ZIP file and restore it on the same or another phone, added next to existing documents.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/trash.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Trash with 30-Day Restore</strong></td>
+    <td>Deleted documents move to a trash screen with an undo snackbar and can be restored for 30 days before they are removed for good.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/widget.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Home Screen Widget</strong></td>
+    <td>Scan or capture an ID card in one tap and open the three most recent documents. Titles stay hidden while the app lock is on.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/pin.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Pin &amp; Sort Documents</strong></td>
+    <td>Pin important documents to the top and sort the list by last modified, name, size or oldest first.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/lock.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Biometric App Lock</strong></td>

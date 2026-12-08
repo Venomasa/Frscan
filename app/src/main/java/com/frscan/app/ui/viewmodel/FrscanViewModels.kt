@@ -9,11 +9,16 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.frscan.app.OrientationNotice
 import com.frscan.app.R
+import com.frscan.app.BuildConfig
+import com.frscan.app.data.backup.BackupFormatException
+import com.frscan.app.data.backup.BackupManager
+import com.frscan.app.data.backup.UriStreams
 import com.frscan.app.data.db.DocumentEntity
 import com.frscan.app.data.db.DocumentWithMeta
 import com.frscan.app.data.db.FolderEntity
 import com.frscan.app.data.db.PageEntity
 import com.frscan.app.data.prefs.AppLanguage
+import com.frscan.app.data.prefs.DocumentSort
 import com.frscan.app.data.prefs.PdfPageSize
 import com.frscan.app.data.prefs.ScannerMode
 import com.frscan.app.data.prefs.ThemeMode
@@ -24,8 +29,10 @@ import com.frscan.app.data.prefs.ImportCleanMode
 import com.frscan.app.data.storage.ImportProgress
 import com.frscan.app.data.storage.ImportProgressListener
 import com.frscan.app.data.storage.StorageStats
+import com.frscan.app.engine.DocumentSorting
 import com.frscan.app.engine.ExportOptions
 import com.frscan.app.engine.ExportResult
+import com.frscan.app.engine.Markup
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.PageFilterType
@@ -42,7 +49,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -71,6 +81,8 @@ sealed interface HomeEvent {
     data object ClearIdCardInputs : HomeEvent
     /** The PDF needs a password; [wrongPassword] when the last one did not open it. */
     data class PdfPasswordRequired(val uri: Uri, val wrongPassword: Boolean) : HomeEvent
+    /** A document went to the trash; the UI offers Undo. */
+    data class MovedToTrash(val docId: Long) : HomeEvent
 }
 
 sealed interface DocumentEvent {
@@ -168,10 +180,27 @@ class HomeViewModel(
     val query: StateFlow<String> = searchQuery.asStateFlow()
     val busy: StateFlow<Boolean> = isBusy.asStateFlow()
 
+    // Sizes are only measured for "Largest first", and re-measured when a document changes
+    private val sizeCache = HashMap<Long, Pair<Long, Long>>()
+
+    private suspend fun sizesFor(docs: List<DocumentWithMeta>): Map<Long, Long> {
+        val stale = docs.filter { sizeCache[it.id]?.first != it.updatedAt }.map { it.id }
+        if (stale.isNotEmpty()) {
+            val measured = runCatching { repository.documentSizes(stale) }.getOrDefault(emptyMap())
+            docs.forEach { doc -> measured[doc.id]?.let { sizeCache[doc.id] = doc.updatedAt to it } }
+        }
+        return docs.associate { it.id to (sizeCache[it.id]?.second ?: 0L) }
+    }
+
+    private val sortOrder = prefs.map { it.documentSort }.distinctUntilChanged()
+
     val documents: StateFlow<List<DocumentWithMeta>> = combine(selectedFolderId, searchQuery) { folder, q ->
         folder to q
     }.flatMapLatest { (folder, q) ->
-        repository.observeDocuments(folder, q)
+        combine(repository.observeDocuments(folder, q), sortOrder) { docs, sort -> docs to sort }
+    }.mapLatest { (docs, sort) ->
+        val sizes = if (sort == DocumentSort.SIZE) sizesFor(docs) else emptyMap()
+        DocumentSorting.sort(docs, sort, sizes)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allDocuments: StateFlow<List<DocumentWithMeta>> = repository.observeDocuments(null, "")
@@ -315,8 +344,23 @@ class HomeViewModel(
         runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.moveDocument(docId, folderId) }
     }
 
-    fun deleteDocument(docId: Long) {
-        runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.deleteDocument(docId) }
+    fun moveToTrash(docId: Long) {
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) {
+            repository.moveToTrash(docId)
+            emit(HomeEvent.MovedToTrash(docId))
+        }
+    }
+
+    fun restoreFromTrash(docId: Long) {
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.restoreFromTrash(docId) }
+    }
+
+    fun setPinned(docId: Long, pinned: Boolean) {
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.setPinned(docId, pinned) }
+    }
+
+    fun setDocumentSort(sort: DocumentSort) {
+        viewModelScope.launch { runCatching { preferences.setDocumentSort(sort) } }
     }
 
     suspend fun getPagesForExport(docId: Long): List<PageEntity> = repository.getPages(docId)
@@ -460,6 +504,10 @@ class DocumentViewModel(
         runSerializedMutation(failure) { failIfNot(repository.redactPage(pageId, regions), failure) }
     }
 
+    fun applyMarkup(pageId: Long, markups: List<Markup>) {
+        runSerializedMutation { failIfNot(repository.markupPage(pageId, markups)) }
+    }
+
     fun splitPage(pageId: Long, splitRatio: Float, rtlOrder: Boolean) {
         runSerializedMutation { failIfNot(repository.splitPageIntoTwo(pageId, splitRatio, rtlOrder)) }
     }
@@ -558,14 +606,74 @@ class DocumentViewModel(
     }
 }
 
+/** Progress of a running backup or restore for the blocking progress dialog. */
+data class BackupProgress(val restoring: Boolean, val done: Int, val total: Int)
+
 class SettingsViewModel(
     private val repository: DocumentRepository,
     private val preferences: UserPreferences,
-    val prefs: StateFlow<UserPrefsState>
+    val prefs: StateFlow<UserPrefsState>,
+    private val backupManager: BackupManager,
+    private val uriStreams: UriStreams
 ) : ViewModel() {
 
     private val _storageStats = MutableStateFlow(StorageStats(0L, 0L))
     val storageStats: StateFlow<StorageStats> = _storageStats.asStateFlow()
+
+    val trashCount: StateFlow<Int> = repository.observeTrash().map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    private val _backupProgress = MutableStateFlow<BackupProgress?>(null)
+    val backupProgress: StateFlow<BackupProgress?> = _backupProgress.asStateFlow()
+
+    fun backup(uri: Uri, onDone: (UiMessage) -> Unit) {
+        if (_backupProgress.value != null) return
+        viewModelScope.launch {
+            _backupProgress.value = BackupProgress(restoring = false, done = 0, total = 0)
+            val message = try {
+                val summary = uriStreams.openOutput(uri)?.use { out ->
+                    backupManager.exportBackup(out, BuildConfig.VERSION_NAME) { done, total ->
+                        _backupProgress.value = BackupProgress(false, done, total)
+                    }
+                } ?: throw java.io.IOException("Cannot open file")
+                UiMessage.Plural(R.plurals.backup_done, summary.documents)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Do not leave a half-written backup that looks valid
+                uriStreams.delete(uri)
+                UiMessage.Text(R.string.backup_failed)
+            } finally {
+                _backupProgress.value = null
+            }
+            onDone(message)
+        }
+    }
+
+    fun restore(uri: Uri, onDone: (UiMessage) -> Unit) {
+        if (_backupProgress.value != null) return
+        viewModelScope.launch {
+            _backupProgress.value = BackupProgress(restoring = true, done = 0, total = 0)
+            val message = try {
+                val summary = uriStreams.openInput(uri)?.use { input ->
+                    backupManager.importBackup(input) { done, total ->
+                        _backupProgress.value = BackupProgress(true, done, total)
+                    }
+                } ?: throw java.io.IOException("Cannot open file")
+                UiMessage.Plural(R.plurals.restore_done, summary.documents)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: BackupFormatException) {
+                UiMessage.Text(R.string.restore_not_backup)
+            } catch (_: Throwable) {
+                UiMessage.Text(R.string.restore_failed)
+            } finally {
+                _backupProgress.value = null
+            }
+            runCatching { _storageStats.value = repository.getStorageStats() }
+            onDone(message)
+        }
+    }
 
     init {
         refreshStorage()
@@ -638,11 +746,57 @@ class SettingsViewModel(
     class Factory(
         private val repository: DocumentRepository,
         private val preferences: UserPreferences,
-        private val prefsState: StateFlow<UserPrefsState>
+        private val prefsState: StateFlow<UserPrefsState>,
+        private val backupManager: BackupManager,
+        private val uriStreams: UriStreams
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return SettingsViewModel(repository, preferences, prefsState) as T
+            return SettingsViewModel(repository, preferences, prefsState, backupManager, uriStreams) as T
         }
+    }
+}
+
+class TrashViewModel(
+    private val repository: DocumentRepository
+) : ViewModel() {
+
+    val documents: StateFlow<List<DocumentWithMeta>> = repository.observeTrash()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val eventChannel = Channel<UiMessage>(Channel.BUFFERED)
+    val messages: Flow<UiMessage> = eventChannel.receiveAsFlow()
+
+    private fun run(block: suspend () -> UiMessage?) {
+        viewModelScope.launch {
+            val message = try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                UiMessage.Text(R.string.edit_failed)
+            }
+            message?.let { eventChannel.trySend(it) }
+        }
+    }
+
+    fun restore(docId: Long) = run {
+        repository.restoreFromTrash(docId)
+        UiMessage.Text(R.string.trash_restored)
+    }
+
+    fun deleteForever(docId: Long) = run {
+        repository.deletePermanently(docId)
+        null
+    }
+
+    fun emptyTrash() = run {
+        val count = repository.emptyTrash()
+        UiMessage.Plural(R.plurals.trash_emptied, count)
+    }
+
+    class Factory(private val repository: DocumentRepository) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = TrashViewModel(repository) as T
     }
 }

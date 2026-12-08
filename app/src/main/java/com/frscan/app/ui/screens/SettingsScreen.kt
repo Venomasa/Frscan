@@ -3,6 +3,8 @@ package com.frscan.app.ui.screens
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +28,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Code
@@ -54,6 +59,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -74,7 +80,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -95,6 +103,9 @@ import com.frscan.app.engine.UpdateCheckOutcome
 import com.frscan.app.engine.UpdateChecker
 import com.frscan.app.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** Which choice dialog is open (one at a time). */
 private enum class SettingsDialog { LANGUAGE, THEME, SCANNER_MODE, IMPORT_MODE, PAGE_SIZE, LICENSES, REMOVE_ORIGINALS }
@@ -105,6 +116,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onUpdateAvailable: (AppUpdateInfo) -> Unit,
     onOpenChangelog: () -> Unit,
+    onOpenTrash: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -115,6 +127,19 @@ fun SettingsScreen(
     val storageStats by viewModel.storageStats.collectAsState()
     var checkingUpdate by remember { mutableStateOf(false) }
     var openDialog by remember { mutableStateOf<SettingsDialog?>(null) }
+    val trashCount by viewModel.trashCount.collectAsState()
+    val backupProgress by viewModel.backupProgress.collectAsState()
+
+    fun showMessage(message: com.frscan.app.ui.viewmodel.UiMessage) {
+        scope.launch { snackbarHostState.showSnackbar(message.resolve(context)) }
+    }
+
+    val backupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri -> if (uri != null) viewModel.backup(uri, ::showMessage) }
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) viewModel.restore(uri, ::showMessage) }
 
     fun selectLanguage(target: AppLanguage) {
         if (target == prefs.language) return
@@ -292,11 +317,45 @@ fun SettingsScreen(
                 )
             }
 
+            SettingsGroup(title = stringResource(R.string.backup_section)) {
+                SettingsRow(
+                    icon = Icons.Default.Backup,
+                    title = stringResource(R.string.backup_now),
+                    subtitle = stringResource(R.string.backup_now_desc),
+                    onClick = {
+                        val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                        runCatching { backupLauncher.launch("Frscan-backup-$stamp.zip") }
+                    }
+                )
+                RowDivider()
+                SettingsRow(
+                    icon = Icons.Default.SettingsBackupRestore,
+                    title = stringResource(R.string.restore_backup),
+                    subtitle = stringResource(R.string.restore_backup_desc),
+                    onClick = {
+                        runCatching {
+                            restoreLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                        }
+                    }
+                )
+            }
+
             SettingsGroup(title = stringResource(R.string.storage_section)) {
                 SettingsRow(
                     icon = Icons.Default.Folder,
                     title = stringResource(R.string.storage_documents_label),
                     value = PdfExportEngine.formatBytes(storageStats.documentsBytes)
+                )
+                RowDivider()
+                SettingsRow(
+                    icon = Icons.Default.Delete,
+                    title = stringResource(R.string.trash_title),
+                    subtitle = if (trashCount > 0) {
+                        pluralStringResource(R.plurals.trash_count, trashCount, trashCount)
+                    } else {
+                        stringResource(R.string.trash_empty_title)
+                    },
+                    onClick = onOpenTrash
                 )
                 if (storageStats.keptOriginalsBytes > 0L) {
                     RowDivider()
@@ -470,6 +529,38 @@ fun SettingsScreen(
             }
         )
         null -> Unit
+    }
+
+    backupProgress?.let { progress ->
+        AlertDialog(
+            onDismissRequest = {},
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+            icon = {
+                Icon(
+                    if (progress.restoring) Icons.Default.SettingsBackupRestore else Icons.Default.Backup,
+                    contentDescription = null
+                )
+            },
+            title = { Text(stringResource(if (progress.restoring) R.string.restoring else R.string.backing_up)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (progress.total > 0) {
+                        LinearProgressIndicator(
+                            progress = { progress.done.toFloat() / progress.total },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = stringResource(R.string.backup_progress, progress.done, progress.total),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = {}
+        )
     }
 }
 

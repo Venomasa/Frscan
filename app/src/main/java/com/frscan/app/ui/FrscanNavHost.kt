@@ -32,10 +32,12 @@ import com.frscan.app.ui.screens.ChangelogScreen
 import com.frscan.app.ui.screens.DocumentScreen
 import com.frscan.app.ui.screens.HomeScreen
 import com.frscan.app.ui.screens.SettingsScreen
+import com.frscan.app.ui.screens.TrashScreen
 import com.frscan.app.ui.screens.UpdateScreen
 import com.frscan.app.ui.viewmodel.DocumentViewModel
 import com.frscan.app.ui.viewmodel.HomeViewModel
 import com.frscan.app.ui.viewmodel.SettingsViewModel
+import com.frscan.app.ui.viewmodel.TrashViewModel
 import kotlinx.coroutines.launch
 
 private object Routes {
@@ -44,6 +46,7 @@ private object Routes {
     const val SETTINGS = "settings"
     const val UPDATE = "update"
     const val CHANGELOG = "changelog"
+    const val TRASH = "trash"
 
     fun document(docId: Long) = "document/$docId"
 }
@@ -212,11 +215,18 @@ fun FrscanNavHost(
                 factory = SettingsViewModel.Factory(
                     repository = container.repository,
                     preferences = container.preferences,
-                    prefsState = container.prefsState
+                    prefsState = container.prefsState,
+                    backupManager = container.backupManager,
+                    uriStreams = container.uriStreams
                 )
             )
             SettingsScreen(
                 viewModel = vm,
+                onOpenTrash = {
+                    navController.navigate(Routes.TRASH) {
+                        launchSingleTop = true
+                    }
+                },
                 onUpdateAvailable = { info ->
                     container.availableUpdate.value = info
                     navController.navigate(Routes.UPDATE) {
@@ -228,6 +238,18 @@ fun FrscanNavHost(
                         launchSingleTop = true
                     }
                 },
+                onBack = {
+                    if (navController.previousBackStackEntry != null) {
+                        navController.popBackStack()
+                    }
+                }
+            )
+        }
+
+        composable(Routes.TRASH) {
+            val vm: TrashViewModel = viewModel(factory = TrashViewModel.Factory(container.repository))
+            TrashScreen(
+                viewModel = vm,
                 onBack = {
                     if (navController.previousBackStackEntry != null) {
                         navController.popBackStack()

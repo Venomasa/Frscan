@@ -51,6 +51,15 @@ class PdfDocumentReader(
 
     val pages: List<PdfPageInfo> by lazy { collectPages() }
 
+    /** The document trailer (Root, Info, ID, Encrypt). */
+    val trailerDict: PdfDict get() = trailer
+
+    /** Numbers of the objects in use in this file, ascending. */
+    fun objectNumbers(): List<Int> = entries.entries
+        .filter { (_, e) -> e is InObjStm || (e is InFile && e.offset > 0) }
+        .map { it.key }
+        .sorted()
+
     init {
         val loaded = runCatching { loadXrefChain() }.getOrDefault(false)
         if (loaded) setupSecurity()

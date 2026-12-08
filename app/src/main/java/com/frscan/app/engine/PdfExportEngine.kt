@@ -15,6 +15,7 @@ import com.frscan.app.data.db.PageEntity
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.engine.pdf.FilePdfSource
 import com.frscan.app.engine.pdf.PdfDocumentReader
+import com.frscan.app.engine.pdf.PdfEncryptor
 import com.frscan.app.engine.pdf.PdfPageCopier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +47,9 @@ data class ExportOptions(
     val customTargetKb: Int = 800,
     val watermarkEnabled: Boolean = false,
     val watermarkText: String = "",
-    val watermarkOpacity: Float = 0.22f
+    val watermarkOpacity: Float = 0.22f,
+    /** When set, the PDF is locked with this password (AES-256). Ignored for JPG. */
+    val password: String? = null
 )
 
 data class ExportResult(
@@ -243,11 +246,19 @@ class PdfExportEngine(
             }
         }
 
-        val exceeded = targetKb != null && writtenBytes > targetKb.toLong() * 1024L
+        val finalBytes = options.password?.takeIf { it.isNotEmpty() }?.let { pwd ->
+            // Never fall back to an unprotected file: a failure here fails the export
+            val locked = File(exportDir, "$safeName.locking")
+            PdfEncryptor.encrypt(pdfFile, locked, pwd)
+            if (!pdfFile.delete() || !locked.renameTo(pdfFile)) throw IOException("Could not finish locked PDF")
+            pdfFile.length()
+        } ?: writtenBytes
+
+        val exceeded = targetKb != null && finalBytes > targetKb.toLong() * 1024L
         return ExportResult(
             files = listOf(pdfFile),
             mimeType = "application/pdf",
-            totalBytes = writtenBytes,
+            totalBytes = finalBytes,
             targetExceededWarning = exceeded
         )
     }

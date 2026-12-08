@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [FolderEntity::class, DocumentEntity::class, PageEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class FrscanDatabase : RoomDatabase() {
@@ -41,13 +41,25 @@ abstract class FrscanDatabase : RoomDatabase() {
             "ALTER TABLE `pages` ADD COLUMN `pdfPageIndex` INTEGER"
         )
 
+        /** v1.7: pinned documents and the trash (soft delete, restorable for 30 days). */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_3_4_SQL.forEach { db.execSQL(it) }
+            }
+        }
+
+        val MIGRATION_3_4_SQL = listOf(
+            "ALTER TABLE `documents` ADD COLUMN `isPinned` INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE `documents` ADD COLUMN `deletedAt` INTEGER"
+        )
+
         fun build(context: Context): FrscanDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 FrscanDatabase::class.java,
                 "frscan.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }

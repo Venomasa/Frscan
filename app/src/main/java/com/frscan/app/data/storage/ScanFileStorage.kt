@@ -10,6 +10,8 @@ import com.frscan.app.data.db.PageEntity
 import com.frscan.app.engine.AutoDocumentDetector
 import com.frscan.app.engine.BookSplitEngine
 import com.frscan.app.engine.ImageFilterEngine
+import com.frscan.app.engine.Markup
+import com.frscan.app.engine.MarkupEngine
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.PageFilterType
@@ -484,6 +486,52 @@ class ScanFileStorage(private val context: Context) {
         }
     }
 
+    /** The user's saved signature (transparent PNG, black ink), kept privately in the app. */
+    val signatureFile: File get() = File(File(context.filesDir, "signatures").apply { mkdirs() }, "signature.png")
+
+    /** Saves [bitmap] as the user's signature, replacing the previous one atomically. */
+    suspend fun saveSignature(bitmap: Bitmap): File = withContext(Dispatchers.IO) {
+        val target = signatureFile
+        val tmp = File(target.parentFile, ".signature.${UUID.randomUUID().toString().take(6)}.tmp")
+        try {
+            FileOutputStream(tmp).use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("Failed to encode signature")
+            }
+            replaceAtomically(tmp, target)
+        } finally {
+            tmp.delete()
+        }
+        target
+    }
+
+    fun deleteSignature() {
+        signatureFile.delete()
+    }
+
+    /** Bakes pen, highlighter, arrows, text and signatures into the page (like crop and redact). */
+    suspend fun applyMarkupToPage(page: PageEntity, markups: List<Markup>): Boolean = withContext(Dispatchers.IO) {
+        val source = decodeFileSafely(File(page.originalPath), maxDimension = MAX_STORAGE_DIMENSION)
+            ?: return@withContext false
+        val oriented = try {
+            if (page.rotationDegrees % 360 != 0) ImageFilterEngine.rotateBitmap(source, page.rotationDegrees) else source
+        } finally {
+            if (page.rotationDegrees % 360 != 0) source.recycle()
+        }
+        val marked = try {
+            MarkupEngine.render(oriented, markups) { path ->
+                runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+            }
+        } finally {
+            oriented.recycle()
+        }
+        try {
+            stageAndCommitPageFiles(page, marked)
+            true
+        } finally {
+            marked.recycle()
+        }
+    }
+
     /**
      * Splits [page] vertically into two pages. Writes the second half completely before atomically
      * replacing [page]'s files with the first half so a mid-operation failure never loses page 2.
@@ -606,6 +654,13 @@ class ScanFileStorage(private val context: Context) {
         }
         return tmp to target
     }
+
+    /** Bytes used by one document's page files (shared PDF sources not counted). */
+    fun documentSizeBytes(docId: Long): Long = directorySize(File(scansRoot, "doc_$docId"))
+
+    /** A new, unused page file path inside [docId]'s folder, e.g. kind "orig" -> orig_<token>.jpg. */
+    fun newPageFile(docId: Long, kind: String): File =
+        File(docDir(docId), "${kind}_${UUID.randomUUID().toString().take(12)}.jpg")
 
     fun deleteDocumentFiles(docId: Long) {
         File(scansRoot, "doc_$docId").deleteRecursively()

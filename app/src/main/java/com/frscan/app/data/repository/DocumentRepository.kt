@@ -14,6 +14,7 @@ import com.frscan.app.data.storage.PageStageReporter
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.data.storage.StorageStats
 import com.frscan.app.engine.IdCardComposer
+import com.frscan.app.engine.Markup
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.PageFilterType
@@ -63,6 +64,17 @@ class DocumentRepository(
         fun normalizeRotation(currentDegrees: Int, deltaDegrees: Int): Int {
             return ((currentDegrees + deltaDegrees) % 360 + 360) % 360
         }
+
+        /** Documents stay in the trash this long before they are deleted for good. */
+        const val TRASH_RETENTION_MS = 30L * 24L * 60L * 60L * 1000L
+
+        /** Whole days left before a trashed document is deleted (pure, unit-tested). */
+        fun trashDaysLeft(deletedAt: Long, now: Long, retentionMs: Long = TRASH_RETENTION_MS): Int {
+            val remaining = deletedAt + retentionMs - now
+            if (remaining <= 0L) return 0
+            val day = 24L * 60L * 60L * 1000L
+            return ((remaining + day - 1) / day).toInt()
+        }
     }
 
     private val folderDao = db.folderDao()
@@ -74,6 +86,8 @@ class DocumentRepository(
     fun observeDocuments(folderId: Long?, query: String): Flow<List<DocumentWithMeta>> {
         return documentDao.observeDocuments(folderId, escapeSqlLikeQuery(query))
     }
+
+    fun observeTrash(): Flow<List<DocumentWithMeta>> = documentDao.observeTrash()
 
     fun observeDocument(docId: Long): Flow<DocumentEntity?> = documentDao.observeById(docId)
 
@@ -591,6 +605,21 @@ class DocumentRepository(
         true
     }
 
+    /** Bakes signatures, pen, highlighter, arrows and text into the page. */
+    suspend fun markupPage(pageId: Long, markups: List<Markup>): Boolean = withContext(Dispatchers.IO) {
+        if (markups.isEmpty()) return@withContext false
+        val page = pageDao.getById(pageId) ?: return@withContext false
+        val ok = storage.applyMarkupToPage(page, markups)
+        if (!ok) return@withContext false
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            // The original PDF page no longer matches; the kept photo still allows Undo auto-clean
+            pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now, pdfSourcePath = null, pdfPageIndex = null))
+            documentDao.touch(page.documentId, now)
+        }
+        true
+    }
+
     /**
      * Undo Auto-clean for one page: restores the uncropped photo kept at import (Original filter,
      * rotation kept) so the user can crop it by hand or keep it as it is.
@@ -722,7 +751,8 @@ class DocumentRepository(
             if (page.documentId != docId) return@withTransaction false
             val remainingCount = pageDao.getPages(docId).size - 1
             if (remainingCount <= 0) {
-                documentDao.deleteById(docId)
+                // Deleting the last page moves the whole document to the trash (restorable)
+                documentDao.setDeletedAt(docId, System.currentTimeMillis())
                 true
             } else {
                 deletedPage = page
@@ -731,9 +761,7 @@ class DocumentRepository(
                 false
             }
         }
-        if (docDeleted) {
-            storage.deleteDocumentFiles(docId)
-        } else {
+        if (!docDeleted) {
             deletedPage?.let { storage.deletePageFiles(it) }
         }
         docDeleted
@@ -749,9 +777,42 @@ class DocumentRepository(
         documentDao.moveToFolder(docId, folderId, System.currentTimeMillis())
     }
 
-    suspend fun deleteDocument(docId: Long) = withContext(Dispatchers.IO) {
+    /** Moves a document to the trash; its files stay until it is emptied or expires. */
+    suspend fun moveToTrash(docId: Long) = withContext(Dispatchers.IO) {
+        documentDao.setDeletedAt(docId, System.currentTimeMillis())
+    }
+
+    suspend fun restoreFromTrash(docId: Long) = withContext(Dispatchers.IO) {
+        documentDao.setDeletedAt(docId, null)
+    }
+
+    /** Deletes a document and its files for good. */
+    suspend fun deletePermanently(docId: Long) = withContext(Dispatchers.IO) {
         documentDao.deleteById(docId)
         storage.deleteDocumentFiles(docId)
+    }
+
+    /** Deletes everything in the trash for good; returns how many documents were removed. */
+    suspend fun emptyTrash(): Int = withContext(Dispatchers.IO) {
+        val ids = documentDao.getTrashIds()
+        ids.forEach { deletePermanently(it) }
+        ids.size
+    }
+
+    /** Deletes trashed documents older than [TRASH_RETENTION_MS]. */
+    suspend fun purgeExpiredTrash(now: Long = System.currentTimeMillis()): Int = withContext(Dispatchers.IO) {
+        val ids = documentDao.getTrashIdsOlderThan(now - TRASH_RETENTION_MS)
+        ids.forEach { deletePermanently(it) }
+        ids.size
+    }
+
+    suspend fun setPinned(docId: Long, pinned: Boolean) = withContext(Dispatchers.IO) {
+        documentDao.setPinned(docId, pinned)
+    }
+
+    /** Page-file bytes of each document, for sorting by size. */
+    suspend fun documentSizes(docIds: Collection<Long>): Map<Long, Long> = withContext(Dispatchers.IO) {
+        docIds.associateWith { storage.documentSizeBytes(it) }
     }
 
     suspend fun getStorageStats(): StorageStats = storage.calculateStorageStats()
@@ -778,6 +839,7 @@ class DocumentRepository(
     }
 
     suspend fun cleanOrphanedTempFiles() = withContext(Dispatchers.IO) {
+        runCatching { purgeExpiredTrash() }
         storage.cleanOrphanedTempFiles()
         runCatching {
             val validIds = documentDao.getAllDocumentIds().toSet()

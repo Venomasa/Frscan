@@ -1,5 +1,6 @@
 package com.frscan.app.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -32,7 +33,12 @@ data class DocumentEntity(
     val folderId: Long? = null,
     val createdAt: Long,
     val updatedAt: Long,
-    val isIdCard: Boolean = false
+    val isIdCard: Boolean = false,
+    /** Pinned documents are listed first. */
+    @ColumnInfo(defaultValue = "0")
+    val isPinned: Boolean = false,
+    /** Set when the document is in the trash (restorable for 30 days); null otherwise. */
+    val deletedAt: Long? = null
 )
 
 @Entity(
@@ -75,5 +81,7 @@ data class DocumentWithMeta(
     val isIdCard: Boolean,
     val pageCount: Int,
     val coverThumbPath: String?,
-    val coverUpdatedAt: Long
+    val coverUpdatedAt: Long,
+    val isPinned: Boolean = false,
+    val deletedAt: Long? = null
 )

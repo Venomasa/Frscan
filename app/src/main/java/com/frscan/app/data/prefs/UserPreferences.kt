@@ -25,6 +25,19 @@ enum class AppLanguage { SYSTEM, AR, EN }
 enum class PdfPageSize { A4, AUTO }
 enum class ScannerMode { SMART_MLKIT, DIRECT_CAMERA }
 
+/** Order of the document list; pinned documents always come first. */
+enum class DocumentSort {
+    UPDATED,
+    NAME,
+    SIZE,
+    OLDEST;
+
+    companion object {
+        fun fromStored(value: String?): DocumentSort =
+            value?.let { stored -> entries.firstOrNull { it.name == stored } } ?: UPDATED
+    }
+}
+
 /** What happens to imported photos: ask every time, or a remembered Auto-clean / As-is choice. */
 enum class ImportCleanMode {
     ASK,
@@ -54,6 +67,7 @@ data class UserPrefsState(
     val scannerMode: ScannerMode = ScannerMode.SMART_MLKIT,
     val autoFixOrientation: Boolean = true,
     val importCleanMode: ImportCleanMode = ImportCleanMode.ASK,
+    val documentSort: DocumentSort = DocumentSort.UPDATED,
     val biometricLockEnabled: Boolean = false,
     val autoCheckUpdates: Boolean = true,
     val lastUpdateCheckMs: Long = 0L,
@@ -90,6 +104,7 @@ class UserPreferences(private val context: Context) {
         val SCANNER_MODE = stringPreferencesKey("scanner_mode")
         val AUTO_FIX_ORIENTATION = booleanPreferencesKey("auto_fix_orientation")
         val IMPORT_CLEAN_MODE = stringPreferencesKey("import_clean_mode")
+        val DOCUMENT_SORT = stringPreferencesKey("document_sort")
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
@@ -119,6 +134,7 @@ class UserPreferences(private val context: Context) {
                     ?: ScannerMode.SMART_MLKIT,
                 autoFixOrientation = prefs[Keys.AUTO_FIX_ORIENTATION] ?: true,
                 importCleanMode = ImportCleanMode.fromStored(prefs[Keys.IMPORT_CLEAN_MODE]),
+                documentSort = DocumentSort.fromStored(prefs[Keys.DOCUMENT_SORT]),
                 biometricLockEnabled = bioEnabled,
                 autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
                 lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
@@ -158,6 +174,10 @@ class UserPreferences(private val context: Context) {
 
     suspend fun setImportCleanMode(mode: ImportCleanMode) {
         context.dataStore.edit { it[Keys.IMPORT_CLEAN_MODE] = mode.name }
+    }
+
+    suspend fun setDocumentSort(sort: DocumentSort) {
+        context.dataStore.edit { it[Keys.DOCUMENT_SORT] = sort.name }
     }
 
     suspend fun setBiometricLockEnabled(enabled: Boolean) {

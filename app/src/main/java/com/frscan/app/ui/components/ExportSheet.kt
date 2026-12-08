@@ -24,12 +24,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -51,6 +54,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.frscan.app.R
 import com.frscan.app.data.db.PageEntity
@@ -126,6 +131,11 @@ fun ExportSheet(
     val verifyPreset = stringResource(R.string.watermark_preset_verify)
     var watermarkText by remember { mutableStateOf(bankPreset) }
     var watermarkOpacity by remember { mutableFloatStateOf(0.22f) }
+    // Never saved anywhere: lives only while the sheet is open
+    var lockEnabled by remember { mutableStateOf(false) }
+    var lockPassword by remember { mutableStateOf("") }
+    var lockPasswordVisible by remember { mutableStateOf(false) }
+    val lockMissingPassword = format == ExportFormat.PDF && lockEnabled && lockPassword.isEmpty()
 
     var statusText by remember { mutableStateOf<String?>(null) }
     var warningText by remember { mutableStateOf<String?>(null) }
@@ -139,7 +149,8 @@ fun ExportSheet(
             customTargetKb = customKb,
             watermarkEnabled = watermarkEnabled,
             watermarkText = watermarkText,
-            watermarkOpacity = watermarkOpacity
+            watermarkOpacity = watermarkOpacity,
+            password = lockPassword.takeIf { format == ExportFormat.PDF && lockEnabled && it.isNotEmpty() }
         )
     }
 
@@ -302,6 +313,59 @@ fun ExportSheet(
                 )
             }
 
+            if (format == ExportFormat.PDF) {
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.export_lock_title),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = stringResource(R.string.export_lock_desc),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = lockEnabled,
+                        onCheckedChange = { lockEnabled = it }
+                    )
+                }
+                if (lockEnabled) {
+                    OutlinedTextField(
+                        value = lockPassword,
+                        onValueChange = { lockPassword = it.take(64) },
+                        label = { Text(stringResource(R.string.pdf_password_label)) },
+                        singleLine = true,
+                        visualTransformation = if (lockPasswordVisible) VisualTransformation.None
+                        else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { lockPasswordVisible = !lockPasswordVisible }) {
+                                Icon(
+                                    imageVector = if (lockPasswordVisible) Icons.Default.VisibilityOff
+                                    else Icons.Default.Visibility,
+                                    contentDescription = stringResource(
+                                        if (lockPasswordVisible) R.string.pdf_password_hide else R.string.pdf_password_show
+                                    )
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = stringResource(R.string.export_lock_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
             if (statusText != null) {
                 Text(
                     text = statusText!!,
@@ -364,7 +428,7 @@ fun ExportSheet(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 OutlinedButton(
-                    enabled = !isWorking && effectivePages.isNotEmpty(),
+                    enabled = !isWorking && effectivePages.isNotEmpty() && !lockMissingPassword,
                     onClick = {
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                             val granted = ContextCompat.checkSelfPermission(
@@ -398,7 +462,7 @@ fun ExportSheet(
                 }
 
                 Button(
-                    enabled = !isWorking && effectivePages.isNotEmpty(),
+                    enabled = !isWorking && effectivePages.isNotEmpty() && !lockMissingPassword,
                     onClick = {
                         scope.launch {
                             activeAction = ExportAction.SHARE
