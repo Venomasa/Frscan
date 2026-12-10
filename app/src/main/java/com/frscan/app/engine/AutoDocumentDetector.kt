@@ -83,6 +83,9 @@ object AutoDocumentDetector {
     /** Paperness step (inside minus outside) a sample needs to support a sheet edge. */
     private const val EDGE_STEP = 18f
 
+    /** The same for the learned mask (0..255): a real sheet edge is a jump of well over a third. */
+    private const val MASK_EDGE_STEP = 90f
+
     /** How far past an edge (in sampling offsets) the outside must stay unlike paper. */
     private const val FAR_STEPS = 10
 
@@ -99,6 +102,12 @@ object AutoDocumentDetector {
 
     /** A visible side must be supported (or blocked only by nearby paper) along half its length. */
     private const val MIN_SIDE_SUPPORT = 0.5f
+
+    /** Share of the frame the learned mask must mark as sheet before any edge is searched. */
+    private const val MIN_MASK_SHARE = 0.08f
+
+    /** How far (share of the long side) a mask edge may be snapped onto the photo's real edge. */
+    private const val SNAP_RADIUS = 0.012f
 
     /** A detected sheet with its score (sum over sides of supported minus unsupported length). */
     internal data class Candidate(val quad: NormalizedQuad, val score: Float, val support: Int)
@@ -140,7 +149,12 @@ object AutoDocumentDetector {
     /** Accepted sheet candidates, best first (at most [limit]). */
     internal fun rankedCandidates(pixels: IntArray, width: Int, height: Int, limit: Int = 3): List<Candidate> {
         if (width < 64 || height < 64 || pixels.size < width * height) return emptyList()
-        val scene = prepare(pixels, width, height)
+        val net = segmenter()
+        val scene = if (net != null) {
+            maskScene(net, pixels, width, height) ?: return emptyList()
+        } else {
+            prepare(pixels, width, height)
+        }
         val lines = findLines(scene)
         val profiles = ArrayList<EdgeProfile>(lines.size + 4)
         for ((theta, rho) in lines) profiles += EdgeProfile(scene, theta, rho.toFloat(), frame = false)
@@ -160,7 +174,13 @@ object AutoDocumentDetector {
         /** Otsu split between paper and background paperness. */
         val paperThreshold: Float,
         /** Distance (pixels) at which both sides of an edge are sampled. */
-        val offset: Float
+        val offset: Float,
+        /** Luminance at the same resolution, used to snap mask edges onto the real paper edge. */
+        val lum: FloatArray? = null,
+        /** Paperness step (inside minus outside) a sample needs to support a sheet edge. */
+        val edgeStep: Float = EDGE_STEP,
+        /** Whether an edge with paper resuming further out counts as neutral (colour map only). */
+        val blockedIsNeutral: Boolean = true
     ) {
         fun inFrame(x: Float, y: Float) = x >= 0f && y >= 0f && x <= w - 1f && y <= h - 1f
 
@@ -231,6 +251,72 @@ object AutoDocumentDetector {
             }
         }
         return Scene(w, h, blurred, threshold, max(4f, max(w, h) * 0.018f))
+    }
+
+    @Volatile
+    private var model: PageSegmenter? = null
+
+    @Volatile
+    private var modelLoader: (() -> PageSegmenter)? = null
+
+    /**
+     * Installs the learned sheet mask ([PageSegmenter]); it is loaded on first use. With no
+     * loader, or when loading fails, the colour-based paperness map is used instead.
+     */
+    fun useSegmenter(loader: (() -> PageSegmenter)?) {
+        synchronized(this) {
+            modelLoader = loader
+            model = null
+        }
+    }
+
+    private fun segmenter(): PageSegmenter? {
+        model?.let { return it }
+        synchronized(this) {
+            model?.let { return it }
+            val loader = modelLoader ?: return null
+            val loaded = runCatching(loader).getOrNull()
+            if (loaded == null) modelLoader = null
+            model = loaded
+            return loaded
+        }
+    }
+
+    /**
+     * Scene whose "paperness" is the network's sheet probability (0..255), resized to the working
+     * resolution. Null when the network sees no sheet at all.
+     */
+    private fun maskScene(net: PageSegmenter, pixels: IntArray, width: Int, height: Int): Scene? {
+        val prob = net.segment(pixels, width, height)
+        val n = PageSegmenter.OUTPUT
+        var on = 0
+        for (p in prob) if (p > 0.5f) on++
+        if (on < MIN_MASK_SHARE * prob.size) return null
+        val f = max(width, height).toFloat() / WORK_MAX_SIDE
+        val w = if (f > 1f) max(16, (width / f).roundToInt()) else width
+        val h = if (f > 1f) max(16, (height / f).roundToInt()) else height
+        val paper = FloatArray(w * h)
+        for (y in 0 until h) {
+            val sy = ((y + 0.5f) * n / h - 0.5f).coerceIn(0f, n - 1f)
+            val y0 = sy.toInt()
+            val y1 = min(y0 + 1, n - 1)
+            val fy = sy - y0
+            for (x in 0 until w) {
+                val sx = ((x + 0.5f) * n / w - 0.5f).coerceIn(0f, n - 1f)
+                val x0 = sx.toInt()
+                val x1 = min(x0 + 1, n - 1)
+                val fx = sx - x0
+                val a = prob[y0 * n + x0] + (prob[y0 * n + x1] - prob[y0 * n + x0]) * fx
+                val b = prob[y1 * n + x0] + (prob[y1 * n + x1] - prob[y1 * n + x0]) * fx
+                paper[y * w + x] = 255f * (a + (b - a) * fy)
+            }
+        }
+        val small = if (w == width && h == height) pixels else areaDownsample(pixels, width, height, w, h)
+        val lum = FloatArray(w * h) { luma(small[it]).toFloat() }
+        return Scene(
+            w, h, paper, 127.5f, max(4f, max(w, h) * 0.018f), lum,
+            edgeStep = MASK_EDGE_STEP, blockedIsNeutral = false
+        )
     }
 
     private fun luma(c: Int): Int =
@@ -345,9 +431,9 @@ object AutoDocumentDetector {
                             val vp = s.at(ax, ay)
                             val vn = s.at(bx, by)
                             val c = vp - vn
-                            if (c > EDGE_STEP) {
+                            if (c > s.edgeStep) {
                                 if (farClear(s, px, py, -1f, vp)) sp = 1 else bp = 1
-                            } else if (-c > EDGE_STEP) {
+                            } else if (-c > s.edgeStep) {
                                 if (farClear(s, px, py, 1f, vn)) sn = 1 else bn = 1
                             }
                         }
@@ -454,7 +540,7 @@ object AutoDocumentDetector {
                     line.evaluate(line.along(xs[k], ys[k]), line.along(xs[k2], ys[k2]), line.side(cx, cy) > 0f, counts)
                     val vis = counts[0]
                     val sup = counts[1]
-                    val blocked = counts[2]
+                    val blocked = if (s.blockedIsNeutral) counts[2] else 0
                     if (line.frame) {
                         score -= vis
                     } else {
@@ -477,11 +563,128 @@ object AutoDocumentDetector {
 
         val result = ArrayList<Candidate>(limit)
         for ((score, c) in kept) {
-            val quad = toQuad(c, w, h) ?: continue
+            val quad = toQuad(if (s.lum != null) refine(s, s.lum, c) else c, w, h) ?: continue
             result += Candidate(quad, score, c[8].toInt())
             if (result.size >= limit) break
         }
         return result
+    }
+
+    /**
+     * Moves each end of every side (along its normal, at most [SNAP_RADIUS] of the long side) to
+     * where the photo's luminance changes most consistently across it, then re-intersects the
+     * sides. The learned mask is coarse; this puts the crop on the actual paper edge. Sides
+     * mostly outside the frame are left alone. [c] holds the corners (x, y) x 4 plus extras.
+     */
+    private fun refine(s: Scene, lum: FloatArray, c: FloatArray): FloatArray {
+        val r = max(2, (max(s.w, s.h) * SNAP_RADIUS).roundToInt())
+        // Each side as a point pair (ax, ay, bx, by) after snapping
+        val ends = FloatArray(16)
+        for (k in 0 until 4) {
+            val k2 = (k + 1) % 4
+            val ax = c[2 * k]
+            val ay = c[2 * k + 1]
+            val bx = c[2 * k2]
+            val by = c[2 * k2 + 1]
+            val len = hypot(bx - ax, by - ay)
+            var bestA = 0
+            var bestB = 0
+            if (len > 8f) {
+                val nx = -(by - ay) / len
+                val ny = (bx - ax) / len
+                val base = sideContrast(s, lum, ax, ay, bx, by, nx, ny)
+                if (base >= 0f) {
+                    var best = base
+                    for (da in -r..r) {
+                        for (db in -r..r) {
+                            if (da == 0 && db == 0) continue
+                            val v = sideContrast(s, lum, ax + da * nx, ay + da * ny, bx + db * nx, by + db * ny, nx, ny)
+                            // Small preference for the mask's own edge so inner rules do not win ties
+                            val adj = v * (1f - 0.02f * (abs(da) + abs(db)))
+                            if (adj > best) {
+                                best = adj
+                                bestA = da
+                                bestB = db
+                            }
+                        }
+                    }
+                }
+                ends[4 * k] = ax + bestA * nx
+                ends[4 * k + 1] = ay + bestA * ny
+                ends[4 * k + 2] = bx + bestB * nx
+                ends[4 * k + 3] = by + bestB * ny
+            } else {
+                ends[4 * k] = ax
+                ends[4 * k + 1] = ay
+                ends[4 * k + 2] = bx
+                ends[4 * k + 3] = by
+            }
+        }
+        val out = c.copyOf()
+        // Corner k is where side k - 1 (ending there) meets side k (starting there)
+        for (k in 0 until 4) {
+            val p = 4 * ((k + 3) % 4)
+            val q = 4 * k
+            val x1 = ends[p]
+            val y1 = ends[p + 1]
+            val x2 = ends[p + 2]
+            val y2 = ends[p + 3]
+            val x3 = ends[q]
+            val y3 = ends[q + 1]
+            val x4 = ends[q + 2]
+            val y4 = ends[q + 3]
+            val den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+            if (abs(den) < 1e-3f) continue
+            val a = x1 * y2 - y1 * x2
+            val b = x3 * y4 - y3 * x4
+            val x = (a * (x3 - x4) - (x1 - x2) * b) / den
+            val y = (a * (y3 - y4) - (y1 - y2) * b) / den
+            // Never let snapping move a corner further than a few radii
+            if (hypot(x - c[2 * k], y - c[2 * k + 1]) <= 3f * r) {
+                out[2 * k] = x
+                out[2 * k + 1] = y
+            }
+        }
+        return out
+    }
+
+    /**
+     * Mean luminance step across the segment (absolute value of the signed mean, so one
+     * consistent edge scores and texture cancels out); -1 when too little of it is in frame.
+     */
+    private fun sideContrast(
+        s: Scene, lum: FloatArray, ax: Float, ay: Float, bx: Float, by: Float, nx: Float, ny: Float
+    ): Float {
+        val len = hypot(bx - ax, by - ay)
+        val steps = max(8, len.toInt())
+        var sum = 0f
+        var n = 0
+        for (i in 0..steps) {
+            val t = 0.1f + 0.8f * i / steps
+            val px = ax + (bx - ax) * t
+            val py = ay + (by - ay) * t
+            val ox = px + nx * 1.5f
+            val oy = py + ny * 1.5f
+            val ix = px - nx * 1.5f
+            val iy = py - ny * 1.5f
+            if (!s.inFrame(ox, oy) || !s.inFrame(ix, iy)) continue
+            sum += bilinear(lum, s.w, s.h, ox, oy) - bilinear(lum, s.w, s.h, ix, iy)
+            n++
+        }
+        if (n < max(8, steps / 3)) return -1f
+        return abs(sum) / n
+    }
+
+    private fun bilinear(v: FloatArray, w: Int, h: Int, x: Float, y: Float): Float {
+        val x0 = x.toInt().coerceIn(0, w - 1)
+        val y0 = y.toInt().coerceIn(0, h - 1)
+        val x1 = min(x0 + 1, w - 1)
+        val y1 = min(y0 + 1, h - 1)
+        val fx = (x - x0).coerceIn(0f, 1f)
+        val fy = (y - y0).coerceIn(0f, 1f)
+        val a = v[y0 * w + x0] + (v[y0 * w + x1] - v[y0 * w + x0]) * fx
+        val b = v[y1 * w + x0] + (v[y1 * w + x1] - v[y1 * w + x0]) * fx
+        return a + (b - a) * fy
     }
 
     /** Corner k joins side k and side k + 1; false when two sides are parallel or a corner is far off-frame. */

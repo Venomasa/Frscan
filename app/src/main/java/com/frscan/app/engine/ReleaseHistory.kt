@@ -26,6 +26,28 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.8.0",
+            date = "2026-12-10",
+            summaryEn = "A new on-device page detector finds the paper in cluttered photos and crops right on its edge.",
+            summaryAr = "كاشف صفحات جديد يعمل على الجهاز يحدد الورقة حتى في الصور المزدحمة ويقصها على حافتها بالضبط.",
+            addedEn = listOf(
+                "Auto-clean now uses a small detection model that runs fully on the phone, with no internet and no extra size worth noticing"
+            ),
+            addedAr = listOf(
+                "التنظيف التلقائي يستخدم الآن نموذج كشف صغير يعمل بالكامل على الهاتف، بدون إنترنت وبدون زيادة تُذكر في الحجم"
+            ),
+            improvedEn = listOf(
+                "The front sheet is picked out of a stack of papers instead of the whole pile",
+                "Pages on white or patterned desks, in shadow, or tilted steeply are found and cropped",
+                "Each crop edge is snapped onto the real paper edge in the photo"
+            ),
+            improvedAr = listOf(
+                "الورقة الأمامية تُحدد من بين رزمة الأوراق بدل الرزمة كلها",
+                "الصفحات على مكتب أبيض أو منقوش أو في الظل أو المائلة بشدة تُكتشف وتُقص",
+                "كل حافة من حواف القص تُضبط على حافة الورقة الحقيقية في الصورة"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.7.2",
             date = "2026-12-08",
             summaryEn = "Much more accurate automatic cropping, and pages are no longer turned the wrong way.",

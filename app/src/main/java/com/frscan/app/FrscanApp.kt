@@ -9,6 +9,8 @@ import com.frscan.app.data.prefs.UserPrefsState
 import com.frscan.app.data.repository.DocumentRepository
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.engine.AppUpdateInfo
+import com.frscan.app.engine.AutoDocumentDetector
+import com.frscan.app.engine.PageSegmenter
 import com.frscan.app.engine.PageOrientationCorrector
 import com.frscan.app.engine.PdfExportEngine
 import com.frscan.app.engine.PdfImportEngine
@@ -60,6 +62,8 @@ class FrscanApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this, appScope)
+        // Learned sheet mask for auto-crop; loaded on the first detection, off the main thread
+        AutoDocumentDetector.useSegmenter { assets.open("pagenet.bin").use { PageSegmenter.load(it) } }
         // Warm up eager prefs collection immediately
         container.prefsState
         appScope.launch {

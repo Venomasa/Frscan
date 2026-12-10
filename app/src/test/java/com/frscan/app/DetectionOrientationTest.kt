@@ -3,6 +3,7 @@ package com.frscan.app
 import com.frscan.app.engine.AutoDocumentDetector
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.OcrOrientationRule
+import com.frscan.app.engine.PageSegmenter
 import com.frscan.app.engine.TextAxis
 import com.frscan.app.engine.TextOrientationDetector
 import org.junit.Assert.assertArrayEquals
@@ -351,9 +352,22 @@ class DetectionOrientationTest {
         assumeTrue("No samples in ${dir.absolutePath}", samples.isNotEmpty())
         val outDir = File(dir, "out").apply { mkdirs() }
         val failures = ArrayList<String>()
+        // Production path: the learned sheet mask from the bundled weights
+        AutoDocumentDetector.useSegmenter { File("src/main/assets/pagenet.bin").inputStream().use { PageSegmenter.load(it) } }
+        try {
+            checkRealPhotos(samples, outDir, failures)
+        } finally {
+            AutoDocumentDetector.useSegmenter(null)
+        }
+        assertTrue(failures.joinToString("; "), failures.isEmpty())
+    }
+
+    private fun checkRealPhotos(samples: List<File>, outDir: File, failures: MutableList<String>) {
         for (file in samples) {
             val (px, w, h) = readRgb(file)
+            val started = System.nanoTime()
             val quad = AutoDocumentDetector.detect(px, w, h)
+            val millis = (System.nanoTime() - started) / 1_000_000
             val report = File(outDir, file.nameWithoutExtension + ".txt")
             if (quad != null) {
                 val area = 0.5f * abs(
@@ -371,6 +385,7 @@ class DetectionOrientationTest {
             } else {
                 report.writeText("none\n")
             }
+            report.appendText("detect ms $millis\n")
             checkCrop(file.nameWithoutExtension, quad, report)?.let { failures += "${file.name}: $it" }
 
             // Text axis at the orientation corrector's analysis size (1400 px long side)
@@ -410,6 +425,5 @@ class DetectionOrientationTest {
                 "h" -> if (axis == TextAxis.VERTICAL) failures += "${file.name}: text across the page read as sideways"
             }
         }
-        assertTrue(failures.joinToString("; "), failures.isEmpty())
     }
 }

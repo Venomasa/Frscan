@@ -567,14 +567,15 @@ fun SettingsScreen(
 private fun <T> List<Pair<T, String>>.labelOf(value: T): String =
     firstOrNull { it.first == value }?.second.orEmpty()
 
-/** Bundled third-party native components (names and license identifiers are not translated). */
+/** Bundled third-party components and model training data (names and licenses are not translated). */
 private val THIRD_PARTY_COMPONENTS = listOf(
     "Tesseract OCR 5.5.1" to "Apache License 2.0",
     "Tesseract4Android 4.9.0" to "Apache License 2.0",
     "tessdata_fast (ara, eng)" to "Apache License 2.0",
     "Leptonica 1.85.0" to "BSD 2-Clause License",
     "libjpeg (IJG)" to "Independent JPEG Group License",
-    "libpng" to "PNG Reference Library License"
+    "libpng" to "PNG Reference Library License",
+    "Page detection model training data: DocCornerDataset (COCO and Roboflow Universe subsets)" to "CC BY 4.0"
 )
 
 @Composable

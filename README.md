@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
-    <img src="https://img.shields.io/badge/Download-APK%2011.40%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Download-APK%2011.69%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.7.2-0F172A?style=flat-square" alt="Version 1.7.2" />
+  <img src="https://img.shields.io/badge/Version-1.8.0-0F172A?style=flat-square" alt="Version 1.8.0" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -121,7 +121,8 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
 - **Image & PDF Engines (pure Kotlin / Android framework):**
   - `MinimalPdfWriter`: pure-Kotlin streaming PDF writer (`/DCTDecode` JPEG pass-through, exact byte-offset `xref`) that can mix in vector pages
   - `PdfDocumentReader` &amp; `PdfPageCopier`: pure-Kotlin PDF parser (xref tables and streams, object streams, broken-xref repair) that copies imported pages verbatim into exported PDFs
-  - `AutoDocumentDetector`: median border contrast + Sobel edges + Convex Hull 4-corner fitting
+  - `PageSegmenter`: a small convolutional network (about 285 thousand int8 weights, 0.3 MB) run in pure Kotlin that marks the sheet in a photo, trained on openly licensed document photos plus synthetic page composites
+  - `AutoDocumentDetector`: straight-edge Hough search on the learned sheet mask, four-line sheet scoring, then snapping each side onto the photo's real paper edge
   - `PerspectiveCropEngine`: 4-point warp via `android.graphics.Matrix.setPolyToPoly`
   - `RedactEngine` &amp; `BookSplitEngine`: irreversible blackout/mosaic redaction and RTL/LTR spread splitting
   - `ImageFilterEngine`: non-destructive `ColorMatrix` filters (Original, Enhanced, B&W Crisp, Grayscale)
@@ -165,6 +166,7 @@ Frscan's own code is MIT licensed. The release APK also bundles these open-sourc
 | [Leptonica](http://www.leptonica.org/) | 1.85.0 | BSD 2-Clause |
 | libjpeg (IJG) | bundled with Tesseract4Android | IJG License |
 | libpng | bundled with Tesseract4Android | PNG Reference Library License |
+| Page detection training data: [DocCornerDataset](https://huggingface.co/datasets/mapo80/DocCornerDataset) (COCO and Roboflow Universe subsets) | used to train `pagenet.bin` | CC BY 4.0 |
 
 ---
 
