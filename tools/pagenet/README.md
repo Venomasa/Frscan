@@ -26,6 +26,17 @@ python export.py runs/last.pt ../../app/src/main/assets/pagenet.bin \
   ../../app/src/test/resources/pagenet_ref.bin
 ```
 
+The shipped model (since 1.8.3) adds a second, fine-tuning round that shows the labelled photos the
+first model still gets wrong more often. `mine.py` scores every training photo; ID cards held up
+to the camera are left at normal weight (`HARD_SKIP`), since they are not scanner photos:
+
+```bash
+PREP=prep MODEL=runs/last.pt python mine.py             # writes prep/{split}_iou.npy
+PREP=prep PAGES=pages OUT=runs2 EXCLUDE=midv500,midv2019,smartdoc \
+  HARD=1 HARD_SKIP=id,card,idcard,ktp,cs,is RESUME=runs/last.pt LR=1e-3 \
+  EPOCHS=20 EPOCH_LEN=24000 WORKERS=4 python train.py
+```
+
 `export.py` folds BatchNorm into the convolutions, stores int8 weights with a float scale per
 output channel, and writes the reference output that `PageSegmenterTest` checks the Kotlin
 runtime against. If you change `model.py`, change the layer graph in `PageSegmenter.kt` the same way.

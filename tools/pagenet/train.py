@@ -143,14 +143,34 @@ class DocData(Dataset):
         self.items = []  # (split, index)
         self.corners = {}
         self.idx = {}
+        self.names = {}
         for sp in splits:
             self.idx[sp] = np.load(f"{PREP}/{sp}_idx.npy")
             self.corners[sp] = np.load(f"{PREP}/{sp}_corners.npy")
             names = open(f"{PREP}/{sp}_names.txt", encoding="utf-8").read().split("\n")
+            self.names[sp] = names
             skip = tuple(p for p in os.environ.get("EXCLUDE", "").split(",") if p)
             self.items += [(sp, i) for i in range(len(self.idx[sp])) if not (skip and names[i].startswith(skip))]
         self.neg = [k for k, (sp, i) in enumerate(self.items) if np.isnan(self.corners[sp][i, 0, 0])]
         self.pos = [k for k, (sp, i) in enumerate(self.items) if not np.isnan(self.corners[sp][i, 0, 0])]
+        # HARD=1: draw labelled photos the current model still gets wrong (mine.py) up to 5x as often.
+        # HARD_SKIP lists name prefixes never boosted (e.g. hand-held ID card selfies, which are
+        # not scanner photos and would pull the model towards small objects inside pages).
+        self.pos_cum = None
+        if os.environ.get("HARD") and self.pos:
+            iou = {sp: np.load(f"{PREP}/{sp}_iou.npy") for sp in splits}
+            skip_hard = set(p for p in os.environ.get("HARD_SKIP", "").split(",") if p)
+            w = []
+            for k in self.pos:
+                sp, i = self.items[k]
+                v = iou[sp][i]
+                prefix = self.names[sp][i].replace("-", "_").split("_")[0]
+                if np.isnan(v) or prefix in skip_hard:
+                    w.append(1.0)
+                else:
+                    w.append(1.0 + 4.0 * min(1.0, max(0.0, 0.95 - float(v)) / 0.45))
+            self.pos_cum = np.cumsum(w)
+            print("hard weighting: mean weight %.2f" % float(np.mean(w)), flush=True)
         self.pages = [open(f, "rb").read() for f in sorted(glob.glob(PAGES + "/*.jpg"))]
         self.synth = synth
         self.bins = {}
@@ -234,6 +254,12 @@ class DocData(Dataset):
                          col, random.randint(3, 10))
         return canvas, q
 
+    def pick_pos(self):
+        if self.pos_cum is None:
+            return random.choice(self.pos)
+        j = int(np.searchsorted(self.pos_cum, random.random() * self.pos_cum[-1], side="right"))
+        return self.pos[min(j, len(self.pos) - 1)]
+
     def __len__(self):
         return self.epoch_len
 
@@ -244,7 +270,7 @@ class DocData(Dataset):
         elif r < self.synth + 0.08:
             img, pts = self.raw(random.choice(self.neg))
         else:
-            img, pts = self.raw(random.choice(self.pos))
+            img, pts = self.raw(self.pick_pos())
         img, pts = geometric(img, pts)
         img = photometric(img)
         half = SIZE // 2
@@ -305,9 +331,10 @@ def main():
     model = PageNet().to(dev)
     if os.environ.get("RESUME"):
         model.load_state_dict(torch.load(os.environ["RESUME"]))
-    opt = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=1e-4)
+    lr = float(os.environ.get("LR", 3e-3))
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     steps = epochs * len(dl)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=3e-3, total_steps=steps, pct_start=0.05)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=steps, pct_start=0.05)
     os.makedirs(OUT, exist_ok=True)
     best = 0
     for ep in range(epochs):

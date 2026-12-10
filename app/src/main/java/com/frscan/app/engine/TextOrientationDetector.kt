@@ -130,9 +130,19 @@ object TextOrientationDetector {
             cur = tmp
             tmp = s
         }
-        // 4. Bilinear background lookup + ratio threshold
+        // 4. Bilinear background lookup + ratio threshold (bands of rows on a few cores)
         val ink = BooleanArray(width * height)
-        for (y in 0 until height) {
+        val bg = cur
+        val bands = min(8, max(1, height / 64))
+        ParallelWork.map(bands) { band -> thresholdRows(luminance, ink, bg, width, height, cell, gw, gh, band * height / bands, (band + 1) * height / bands) }
+        return ink
+    }
+
+    private fun thresholdRows(
+        luminance: IntArray, ink: BooleanArray, cur: FloatArray,
+        width: Int, height: Int, cell: Int, gw: Int, gh: Int, yFrom: Int, yTo: Int
+    ) {
+        for (y in yFrom until yTo) {
             val fy = ((y + 0.5f) / cell - 0.5f).coerceIn(0f, (gh - 1).toFloat())
             val y0 = fy.toInt()
             val y1 = min(gh - 1, y0 + 1)
@@ -149,7 +159,6 @@ object TextOrientationDetector {
                 ink[row + x] = luminance[row + x] / bg < INK_RATIO
             }
         }
-        return ink
     }
 
     /** Columns must be this much more line-structured than rows to call the page sideways. */
@@ -239,16 +248,19 @@ object TextOrientationDetector {
         var colC = 0.0
         var rowL = 0.0
         var colL = 0.0
-        var a = -5
-        while (a <= 5) {
+        // One skew angle per task (-5..5 degrees); maxima do not depend on the order
+        val perAngle = ParallelWork.map(11) { k ->
+            val a = k - 5
             val rows = Projection(tiltDegrees + a, width, height).profile(xs, ys, n, 0, width)
             // Columns of the page are rows of the page turned 90 degrees (where the tilt reverses)
             val cols = Projection(a - tiltDegrees, height, width).profile(ys, xs, n, 0, height)
-            rowC = max(rowC, concentration(rows, n))
-            colC = max(colC, concentration(cols, n))
-            rowL = max(rowL, lineness(rows, rowWindow))
-            colL = max(colL, lineness(cols, colWindow))
-            a++
+            doubleArrayOf(concentration(rows, n), concentration(cols, n), lineness(rows, rowWindow), lineness(cols, colWindow))
+        }
+        for (v in perAngle) {
+            rowC = max(rowC, v[0])
+            colC = max(colC, v[1])
+            rowL = max(rowL, v[2])
+            colL = max(colL, v[3])
         }
         return AxisStats(rowC.toFloat(), colC.toFloat(), rowL.toFloat(), colL.toFloat())
     }
@@ -545,24 +557,31 @@ object TextOrientationDetector {
         if (n == 0) return 0f
         var bestAngle = 0f
         var bestEnergy = -1.0
-        fun consider(angle: Float) {
-            val e = Projection(angle, width, height).energy(xs, ys, n)
-            if (e > bestEnergy) {
-                bestEnergy = e
-                bestAngle = angle
+        // Energies are computed in parallel, then considered in the original order (same ties)
+        fun considerAll(angles: List<Float>) {
+            val energies = ParallelWork.map(angles.size) { Projection(angles[it], width, height).energy(xs, ys, n) }
+            for (i in angles.indices) {
+                if (energies[i] > bestEnergy) {
+                    bestEnergy = energies[i]
+                    bestAngle = angles[i]
+                }
             }
         }
+        val coarse = ArrayList<Float>()
         var a = -MAX_SKEW_DEGREES
         while (a <= MAX_SKEW_DEGREES + 1e-3f) {
-            consider(a)
+            coarse += a
             a += 0.5f
         }
+        considerAll(coarse)
         val center = bestAngle
+        val fine = ArrayList<Float>()
         var f = center - 0.5f
         while (f <= center + 0.5f + 1e-3f) {
-            if (abs(f) <= MAX_SKEW_DEGREES) consider((f * 10f).roundToInt() / 10f)
+            if (abs(f) <= MAX_SKEW_DEGREES) fine += (f * 10f).roundToInt() / 10f
             f += 0.1f
         }
+        considerAll(fine)
         return bestAngle
     }
 

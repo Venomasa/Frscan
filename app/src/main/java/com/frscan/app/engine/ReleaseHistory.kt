@@ -26,6 +26,22 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.8.3",
+            date = "2026-12-10",
+            summaryEn = "Cleaner auto-clean pages with shadows and colour casts removed, a more accurate page detector, and faster orientation checks.",
+            summaryAr = "صفحات أنظف بعد التنظيف التلقائي بإزالة الظلال وألوان الإضاءة، وكاشف صفحات أدق، وفحص اتجاه أسرع.",
+            improvedEn = listOf(
+                "The Enhanced filter now evens out hand shadows and uneven light into clean white paper, removes yellow or blue light casts, and keeps faint text and photos",
+                "The page detector was retrained on the photos it found hardest and crops more documents and receipts exactly",
+                "Checking which way up a page is takes about a third less time, with the same decisions"
+            ),
+            improvedAr = listOf(
+                "فلتر التحسين يحوّل ظلال اليد والإضاءة غير المتساوية إلى ورق أبيض نظيف، ويزيل ألوان الإضاءة الصفراء أو الزرقاء، ويحافظ على النص الباهت والصور",
+                "كاشف الصفحات أُعيد تدريبه على أصعب الصور فصار يقص مستندات وإيصالات أكثر بدقة",
+                "فحص اتجاه الصفحة يستغرق وقتاً أقل بنحو الثلث مع نفس القرارات"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.8.2",
             date = "2026-12-10",
             summaryEn = "Importing many photos at once is faster: phones with enough memory now work on two or three photos at the same time.",

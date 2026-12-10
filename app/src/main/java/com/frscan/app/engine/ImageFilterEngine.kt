@@ -6,6 +6,8 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -65,6 +67,9 @@ object ImageFilterEngine {
             if (filterType == PageFilterType.BW_CRISP) {
                 canvas.drawBitmap(source, matrix, paint)
                 applyIlluminationAwareBwInPlace(out)
+            } else if (filterType == PageFilterType.ENHANCED) {
+                canvas.drawBitmap(source, matrix, paint)
+                applyPaperEnhanceInPlace(out)
             } else {
                 paint.colorFilter = ColorMatrixColorFilter(colorMatrixFor(filterType))
                 canvas.drawBitmap(source, matrix, paint)
@@ -206,6 +211,64 @@ object ImageFilterEngine {
         }
     }
 
+    /**
+     * Enhanced filter ([PaperEnhancer]): even white paper without shadows or colour casts, ink
+     * deepened, colours kept. Rows are processed in bands on a few cores (disjoint rows only).
+     */
+    private fun applyPaperEnhanceInPlace(bitmap: Bitmap) {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 8 || h < 8) return
+        val g = PaperEnhancer.GRID
+        val small = Bitmap.createScaledBitmap(bitmap, g, g, true)
+        val field = try {
+            val px = IntArray(g * g)
+            small.getPixels(px, 0, g, 0, 0, g, g)
+            PaperEnhancer.lightField(px, g, g)
+        } finally {
+            if (small !== bitmap) small.recycle()
+        }
+        val bands = min(enhanceThreads, max(1, h / 64))
+        val per = (h + bands - 1) / bands
+        val work = (0 until bands).map { band ->
+            Runnable {
+                val y0 = band * per
+                val y1 = min(h, y0 + per)
+                val chunk = 32
+                val buf = IntArray(w * chunk)
+                val rowGain = FloatArray(g)
+                val row = IntArray(w)
+                var y = y0
+                while (y < y1) {
+                    val n = min(chunk, y1 - y)
+                    bitmap.getPixels(buf, 0, w, 0, y, w, n)
+                    for (k in 0 until n) {
+                        System.arraycopy(buf, k * w, row, 0, w)
+                        PaperEnhancer.enhanceRow(row, y + k, w, h, field, rowGain)
+                        System.arraycopy(row, 0, buf, k * w, w)
+                    }
+                    bitmap.setPixels(buf, 0, w, 0, y, w, n)
+                    y += n
+                }
+            }
+        }
+        if (work.size == 1) {
+            work[0].run()
+            return
+        }
+        val futures = work.drop(1).map { enhancePool.submit(it) }
+        work[0].run()
+        futures.forEach { it.get() }
+    }
+
+    private val enhanceThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+
+    private val enhancePool: ExecutorService by lazy {
+        Executors.newFixedThreadPool(max(1, enhanceThreads - 1)) { r ->
+            Thread(r, "enhance").apply { isDaemon = true }
+        }
+    }
+
     fun rotateBitmap(source: Bitmap, degrees: Int): Bitmap {
         val normalized = ((degrees % 360) + 360) % 360
         if (normalized == 0) {
@@ -219,22 +282,7 @@ object ImageFilterEngine {
     private fun colorMatrixFor(filterType: PageFilterType): ColorMatrix {
         return when (filterType) {
             PageFilterType.ORIGINAL -> ColorMatrix()
-            PageFilterType.ENHANCED -> {
-                // Boost contrast and lift highlights slightly so paper looks crisp white
-                val contrast = 1.32f
-                val translate = (-0.5f * contrast + 0.5f) * 255f + 14f
-                val cm = ColorMatrix(
-                    floatArrayOf(
-                        contrast, 0f, 0f, 0f, translate,
-                        0f, contrast, 0f, 0f, translate,
-                        0f, 0f, contrast, 0f, translate,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-                val sat = ColorMatrix().apply { setSaturation(1.12f) }
-                cm.postConcat(sat)
-                cm
-            }
+            PageFilterType.ENHANCED -> ColorMatrix() // not used: see applyPaperEnhanceInPlace
             PageFilterType.GRAYSCALE -> {
                 ColorMatrix().apply { setSaturation(0f) }
             }

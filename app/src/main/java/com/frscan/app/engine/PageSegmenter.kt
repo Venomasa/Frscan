@@ -30,8 +30,14 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
     /** Sheet probability (0..1) per cell, row-major [OUTPUT] x [OUTPUT]. [pixels] is ARGB. */
     @Synchronized
     fun segment(pixels: IntArray, width: Int, height: Int): FloatArray {
+        val n = INPUT
+        val small = if (width == n && height == n) pixels else AutoDocumentDetector.areaDownsample(pixels, width, height, n, n)
+        return run(small)
+    }
+
+    private fun run(small: IntArray): FloatArray {
         next = 0
-        var x = input(pixels, width, height)
+        var x = input(small)
         x = full3x3(x, take(), stride = 2, relu = true)               // stem
         x = depthwise(x, take(), stride = 1, relu = true)
         val x0 = pointwise(x, take(), relu = true)
@@ -55,9 +61,8 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
         return FloatArray(logits.v.size) { 1f / (1f + kotlin.math.exp(-logits.v[it])) }
     }
 
-    private fun input(pixels: IntArray, width: Int, height: Int): FMap {
+    private fun input(small: IntArray): FMap {
         val n = INPUT
-        val small = if (width == n && height == n) pixels else AutoDocumentDetector.areaDownsample(pixels, width, height, n, n)
         val v = FloatArray(3 * n * n)
         val plane = n * n
         for (i in 0 until plane) {
