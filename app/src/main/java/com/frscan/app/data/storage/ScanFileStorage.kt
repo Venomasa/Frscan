@@ -97,6 +97,34 @@ class ScanFileStorage(private val context: Context) {
                 else -> orientation
             }
         }
+
+        /**
+         * Pure function (unit-tested): whether a staged source file can be kept byte for byte as
+         * the Auto-clean `src_*.jpg` instead of re-encoding the decoded photo. True only for a
+         * JPEG that restore ([restorePageSource] decodes with EXIF applied and no portrait lock)
+         * turns into exactly the pixels the import used: same orientation and no downscale.
+         */
+        fun canKeepSourceVerbatim(
+            isJpeg: Boolean,
+            rawOrientation: Int,
+            applyExif: Boolean,
+            lockPortrait: Boolean,
+            fileWidth: Int,
+            fileHeight: Int,
+            decodedWidth: Int,
+            decodedHeight: Int
+        ): Boolean {
+            if (!isJpeg || fileWidth <= 0 || fileHeight <= 0) return false
+            fun plain(o: Int) = if (o == ExifInterface.ORIENTATION_UNDEFINED) ExifInterface.ORIENTATION_NORMAL else o
+            val used = plain(normalizePortraitExif(if (applyExif) rawOrientation else ExifInterface.ORIENTATION_NORMAL, lockPortrait))
+            val restored = plain(rawOrientation)
+            if (used != restored) return false
+            val swaps = used == ExifInterface.ORIENTATION_ROTATE_90 || used == ExifInterface.ORIENTATION_ROTATE_270 ||
+                used == ExifInterface.ORIENTATION_TRANSPOSE || used == ExifInterface.ORIENTATION_TRANSVERSE
+            val w = if (swaps) fileHeight else fileWidth
+            val h = if (swaps) fileWidth else fileHeight
+            return w == decodedWidth && h == decodedHeight
+        }
     }
 
     private val scansRoot: File get() = File(context.filesDir, "scans").apply { mkdirs() }
@@ -159,15 +187,19 @@ class ScanFileStorage(private val context: Context) {
         val thumbFile = File(dir, "thumb_$token.jpg")
         val srcFile = File(dir, "src_$token.jpg")
 
+        val timer = StageTimer()
         val decoded = decodeUriSafely(
             uri = sourceUri,
             maxDimension = MAX_STORAGE_DIMENSION,
             applyExif = applyExif,
-            lockPortrait = lockPortrait
+            lockPortrait = lockPortrait,
+            keepVerbatimAs = if (autoEnhance) srcFile else null
         ) ?: return@withContext null
+        timer.lap("decode")
 
         val owned = ArrayList<Bitmap>(3).apply { add(decoded) }
         val written = ArrayList<File>(4)
+        if (srcFile.exists()) written += srcFile
         var success = false
         try {
             val preview = reporter?.let { writeProgressPreview(decoded) }
@@ -178,17 +210,23 @@ class ScanFileStorage(private val context: Context) {
             var enhanced: Bitmap? = null
             var resultPreview: String? = null
             if (autoEnhance) {
-                written += srcFile
-                writeJpeg(decoded, srcFile, quality = 95)
+                if (!srcFile.exists()) {
+                    written += srcFile
+                    writeJpeg(decoded, srcFile, quality = 95)
+                }
+                timer.lap("keep source")
                 reporter?.report(ImportStage.DETECTING, preview)
                 quad = AutoDocumentDetector.detectDocumentQuad(decoded)
+                timer.lap("detect")
                 if (quad != null) {
                     reporter?.report(ImportStage.CROPPING, preview, quad = quad)
                     base = PerspectiveCropEngine.warpCrop(decoded, quad)
                     owned += base
                     decoded.recycle() // keep at most two full-size bitmaps alive
+                    timer.lap("crop")
                 }
                 enhanced = ImageFilterEngine.processBitmap(base, PageFilterType.ENHANCED, 0)
+                timer.lap("enhance")
                 owned += enhanced
                 resultPreview = reporter?.let { writeProgressPreview(enhanced) }
                 reporter?.report(ImportStage.ENHANCING, preview, resultPreview, quad)
@@ -197,7 +235,9 @@ class ScanFileStorage(private val context: Context) {
             var rotation = 0
             if (orientation != null) {
                 reporter?.report(ImportStage.ORIENTATION, preview, resultPreview, quad)
-                rotation = orientation.detectRotation(base)
+                // Auto-clean already looked for the sheet: the page is the sheet (or none was seen)
+                rotation = orientation.detectRotation(base, findSheet = !autoEnhance)
+                timer.lap("orientation")
                 if (rotation != 0) {
                     reporter?.report(ImportStage.ORIENTATION, preview, resultPreview, quad, turnDegrees = rotation)
                 }
@@ -221,6 +261,8 @@ class ScanFileStorage(private val context: Context) {
                 writeJpeg(processed, procFile, quality = 95)
                 writeThumbnail(processed, thumbFile)
             }
+            timer.lap("save")
+            timer.log("import page")
             success = true
             PageFileSet(
                 originalPath = origFile.absolutePath,
@@ -774,7 +816,8 @@ class ScanFileStorage(private val context: Context) {
         uri: Uri,
         maxDimension: Int,
         applyExif: Boolean = true,
-        lockPortrait: Boolean = false
+        lockPortrait: Boolean = false,
+        keepVerbatimAs: File? = null
     ): Bitmap? {
         val resolver = context.contentResolver
         val stagedFile = File(cameraTempDir, "uri_${UUID.randomUUID().toString().take(12)}.tmp")
@@ -790,15 +833,41 @@ class ScanFileStorage(private val context: Context) {
             if (!copied || !stagedFile.exists() || stagedFile.length() == 0L) {
                 return null
             }
-            decodeFileSafely(
+            val bitmap = decodeFileSafely(
                 file = stagedFile,
                 maxDimension = maxDimension,
                 applyExif = applyExif,
                 lockPortrait = lockPortrait
             )
+            if (bitmap != null && keepVerbatimAs != null) {
+                keepSourceIfVerbatim(stagedFile, bitmap, applyExif, lockPortrait, keepVerbatimAs)
+            }
+            bitmap
         } finally {
             stagedFile.delete()
         }
+    }
+
+    /** Copies [staged] to [target] when it decodes to exactly [decoded] (see [canKeepSourceVerbatim]). */
+    private fun keepSourceIfVerbatim(staged: File, decoded: Bitmap, applyExif: Boolean, lockPortrait: Boolean, target: File) {
+        runCatching {
+            val isJpeg = staged.inputStream().use { input ->
+                input.read() == 0xFF && input.read() == 0xD8 && input.read() == 0xFF
+            }
+            val raw = ExifInterface(staged.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(staged.absolutePath, bounds)
+            if (canKeepSourceVerbatim(
+                    isJpeg, raw, applyExif, lockPortrait,
+                    bounds.outWidth, bounds.outHeight, decoded.width, decoded.height
+                )
+            ) {
+                atomicCopyFile(staged, target)
+            }
+        }.onFailure { target.delete() }
     }
 
     private fun decodeFileSafely(

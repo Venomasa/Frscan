@@ -50,12 +50,14 @@ class PageOrientationCorrector(private val context: Context) {
         /**
          * Returns the clockwise rotation (0, 90, 180 or 270) that shows [page] (decoded, upright
          * pixels as stored) the right way up. Never throws: any failure keeps the page as captured.
+         * [findSheet] false skips the sheet search for pages Auto-clean has already cropped (or
+         * found no sheet in): the text is then judged on the whole page.
          */
-        fun detectRotation(page: Bitmap): Int {
-            return runCatching { evaluate(page) }.getOrDefault(0)
+        fun detectRotation(page: Bitmap, findSheet: Boolean = true): Int {
+            return runCatching { evaluate(page, findSheet) }.getOrDefault(0)
         }
 
-        private fun evaluate(page: Bitmap): Int {
+        private fun evaluate(page: Bitmap, findSheet: Boolean): Int {
             val scale = min(1f, ANALYSIS_MAX_DIMENSION.toFloat() / max(page.width, page.height))
             val w = max(1, (page.width * scale).roundToInt())
             val h = max(1, (page.height * scale).roundToInt())
@@ -65,7 +67,7 @@ class PageOrientationCorrector(private val context: Context) {
                 val pixels = IntArray(w * h)
                 small.getPixels(pixels, 0, w, 0, 0, w, h)
                 // Uncropped photos: judge the text on the sheet only, not the desk around it
-                sheet = AutoDocumentDetector.detect(pixels, w, h)
+                if (findSheet) sheet = AutoDocumentDetector.detect(pixels, w, h)
                 IntArray(w * h) { i ->
                     val c = pixels[i]
                     (((c ushr 16) and 0xFF) * 299 + ((c ushr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000

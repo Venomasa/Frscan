@@ -116,6 +116,29 @@ class EngineLogicTest {
     }
 
     @Test
+    fun keptSource_isCopiedVerbatimOnlyWhenRestoreGivesTheSamePixels() {
+        val normal = ExifInterface.ORIENTATION_NORMAL
+        val rot90 = ExifInterface.ORIENTATION_ROTATE_90
+        val rot270 = ExifInterface.ORIENTATION_ROTATE_270
+        fun keep(isJpeg: Boolean = true, raw: Int = normal, exif: Boolean = true, lock: Boolean = false,
+                 fw: Int = 3000, fh: Int = 4000, dw: Int = 3000, dh: Int = 4000) =
+            ScanFileStorage.canKeepSourceVerbatim(isJpeg, raw, exif, lock, fw, fh, dw, dh)
+        // Plain JPEG decoded at full size (ML Kit, gallery)
+        assertTrue(keep())
+        assertTrue(keep(raw = ExifInterface.ORIENTATION_UNDEFINED, exif = false))
+        // EXIF-rotated photo: restore applies the same turn
+        assertTrue(keep(raw = rot90, fw = 4000, fh = 3000))
+        // Not a JPEG, or shrunk to the storage limit
+        assertFalse(keep(isJpeg = false))
+        assertFalse(keep(dw = 1500, dh = 2000))
+        // EXIF ignored at import but restore would apply it
+        assertFalse(keep(raw = rot90, exif = false, fw = 4000, fh = 3000, dw = 4000, dh = 3000))
+        // Portrait lock changed the turn (270 -> 90); restore would turn it the other way
+        assertFalse(keep(raw = rot270, lock = true, fw = 4000, fh = 3000))
+        assertFalse(keep(fw = 0, fh = 0))
+    }
+
+    @Test
     fun perspectiveCrop_rejectsFlippedOrConcaveQuadsAndPreservesAspectOnClamp() {
         val valid = NormalizedQuad(0.1f, 0.1f, 0.9f, 0.1f, 0.9f, 0.9f, 0.1f, 0.9f)
         assertTrue(PerspectiveCropEngine.isValidClockwiseConvexQuad(valid))

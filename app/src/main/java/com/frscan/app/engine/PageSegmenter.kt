@@ -2,6 +2,9 @@ package com.frscan.app.engine
 
 import java.io.DataInputStream
 import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -11,7 +14,9 @@ import kotlin.math.min
  * Pure Kotlin (no native code): weights come from the bundled `pagenet.bin` asset (int8 per
  * output channel with a float scale, BatchNorm already folded in) and the layer graph below
  * mirrors the training model exactly. Input is the photo squeezed to [INPUT] x [INPUT] RGB; the
- * output is a sheet probability map of [OUTPUT] x [OUTPUT].
+ * output is a sheet probability map of [OUTPUT] x [OUTPUT]. Large layers are split by channel
+ * across a few CPU cores; every channel is still computed in the same order, so the result does
+ * not depend on the number of threads.
  */
 class PageSegmenter private constructor(private val convs: List<Conv>) {
 
@@ -141,44 +146,97 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
         val hw = x.h * x.w
         val out = FloatArray(conv.cout * hw)
         val cin = x.c
-        for (co in 0 until conv.cout) {
-            val o = co * hw
-            val bias = conv.b[co]
-            for (p in 0 until hw) out[o + p] = bias
-            val wo = co * cin
-            for (ci in 0 until cin) {
-                val wv = conv.w[wo + ci]
-                if (wv == 0f) continue
-                val io = ci * hw
-                for (p in 0 until hw) out[o + p] += wv * x.v[io + p]
+        val wt = conv.w
+        val xv = x.v
+        // Four output channels per pass so each input value is read once for all four
+        parallel((conv.cout + 3) / 4, cin.toLong() * hw * 4) { from, to ->
+            for (g in from until to) {
+                val co0 = g * 4
+                val n = min(4, conv.cout - co0)
+                if (n < 4) {
+                    for (co in co0 until co0 + n) pointwiseOne(xv, wt, conv.b[co], co, cin, hw, out, relu)
+                    continue
+                }
+                val o0 = co0 * hw
+                val o1 = o0 + hw
+                val o2 = o1 + hw
+                val o3 = o2 + hw
+                java.util.Arrays.fill(out, o0, o1, conv.b[co0])
+                java.util.Arrays.fill(out, o1, o2, conv.b[co0 + 1])
+                java.util.Arrays.fill(out, o2, o3, conv.b[co0 + 2])
+                java.util.Arrays.fill(out, o3, o3 + hw, conv.b[co0 + 3])
+                for (ci in 0 until cin) {
+                    val w0 = wt[co0 * cin + ci]
+                    val w1 = wt[(co0 + 1) * cin + ci]
+                    val w2 = wt[(co0 + 2) * cin + ci]
+                    val w3 = wt[(co0 + 3) * cin + ci]
+                    val io = ci * hw
+                    for (p in 0 until hw) {
+                        val v = xv[io + p]
+                        out[o0 + p] += w0 * v
+                        out[o1 + p] += w1 * v
+                        out[o2 + p] += w2 * v
+                        out[o3 + p] += w3 * v
+                    }
+                }
+                if (relu) for (i in o0 until o3 + hw) if (out[i] < 0f) out[i] = 0f
             }
-            if (relu) for (p in 0 until hw) if (out[o + p] < 0f) out[o + p] = 0f
         }
         return FMap(conv.cout, x.h, x.w, out)
+    }
+
+    private fun pointwiseOne(
+        xv: FloatArray, wt: FloatArray, bias: Float, co: Int, cin: Int, hw: Int, out: FloatArray, relu: Boolean
+    ) {
+        val o = co * hw
+        java.util.Arrays.fill(out, o, o + hw, bias)
+        for (ci in 0 until cin) {
+            val wv = wt[co * cin + ci]
+            val io = ci * hw
+            for (p in 0 until hw) out[o + p] += wv * xv[io + p]
+        }
+        if (relu) for (p in o until o + hw) if (out[p] < 0f) out[p] = 0f
     }
 
     private fun depthwise(x: FMap, conv: Conv, stride: Int, relu: Boolean): FMap {
         val oh = (x.h - 1) / stride + 1
         val ow = (x.w - 1) / stride + 1
         val out = FloatArray(x.c * oh * ow)
-        for (c in 0 until x.c) {
-            val src = c * x.h * x.w
-            val dst = c * oh * ow
-            val wb = c * 9
-            for (j in 0 until oh) {
-                for (i in 0 until ow) {
-                    var s = conv.b[c]
-                    for (ky in 0 until 3) {
-                        val yy = j * stride - 1 + ky
-                        if (yy < 0 || yy >= x.h) continue
-                        val row = src + yy * x.w
-                        for (kx in 0 until 3) {
-                            val xx = i * stride - 1 + kx
-                            if (xx < 0 || xx >= x.w) continue
-                            s += conv.w[wb + ky * 3 + kx] * x.v[row + xx]
+        val xv = x.v
+        val wt = conv.w
+        parallel(x.c, oh.toLong() * ow * 9) { from, to ->
+            for (c in from until to) {
+                val src = c * x.h * x.w
+                val dst = c * oh * ow
+                val wb = c * 9
+                val bias = conv.b[c]
+                for (j in 0 until oh) {
+                    val yc = j * stride
+                    for (i in 0 until ow) {
+                        val xc = i * stride
+                        var s = bias
+                        if (yc >= 1 && yc + 1 < x.h && xc >= 1 && xc + 1 < x.w) {
+                            // Interior: no bounds checks
+                            var r = src + (yc - 1) * x.w + xc - 1
+                            s += wt[wb] * xv[r] + wt[wb + 1] * xv[r + 1] + wt[wb + 2] * xv[r + 2]
+                            r += x.w
+                            s += wt[wb + 3] * xv[r] + wt[wb + 4] * xv[r + 1] + wt[wb + 5] * xv[r + 2]
+                            r += x.w
+                            s += wt[wb + 6] * xv[r] + wt[wb + 7] * xv[r + 1] + wt[wb + 8] * xv[r + 2]
+                        } else {
+                            for (ky in 0 until 3) {
+                                val yy = yc - 1 + ky
+                                if (yy < 0 || yy >= x.h) continue
+                                val row = src + yy * x.w
+                                for (kx in 0 until 3) {
+                                    val xx = xc - 1 + kx
+                                    if (xx < 0 || xx >= x.w) continue
+                                    s += wt[wb + ky * 3 + kx] * xv[row + xx]
+                                }
+                            }
                         }
+                        out[dst + j * ow + i] = if (relu && s < 0f) 0f else s
                     }
-                    out[dst + j * ow + i] = if (relu && s < 0f) 0f else s
                 }
             }
         }
@@ -189,36 +247,81 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
         val oh = (x.h - 1) / stride + 1
         val ow = (x.w - 1) / stride + 1
         val out = FloatArray(conv.cout * oh * ow)
-        for (co in 0 until conv.cout) {
-            val dst = co * oh * ow
-            for (j in 0 until oh) {
-                for (i in 0 until ow) {
-                    var s = conv.b[co]
-                    for (ci in 0 until x.c) {
-                        val src = ci * x.h * x.w
-                        val wb = (co * x.c + ci) * 9
-                        for (ky in 0 until 3) {
-                            val yy = j * stride - 1 + ky
-                            if (yy < 0 || yy >= x.h) continue
-                            val row = src + yy * x.w
-                            for (kx in 0 until 3) {
-                                val xx = i * stride - 1 + kx
-                                if (xx < 0 || xx >= x.w) continue
-                                s += conv.w[wb + ky * 3 + kx] * x.v[row + xx]
+        parallel(conv.cout, oh.toLong() * ow * x.c * 9) { from, to ->
+            for (co in from until to) {
+                val dst = co * oh * ow
+                for (j in 0 until oh) {
+                    for (i in 0 until ow) {
+                        var s = conv.b[co]
+                        for (ci in 0 until x.c) {
+                            val src = ci * x.h * x.w
+                            val wb = (co * x.c + ci) * 9
+                            for (ky in 0 until 3) {
+                                val yy = j * stride - 1 + ky
+                                if (yy < 0 || yy >= x.h) continue
+                                val row = src + yy * x.w
+                                for (kx in 0 until 3) {
+                                    val xx = i * stride - 1 + kx
+                                    if (xx < 0 || xx >= x.w) continue
+                                    s += conv.w[wb + ky * 3 + kx] * x.v[row + xx]
+                                }
                             }
                         }
+                        out[dst + j * ow + i] = if (relu && s < 0f) 0f else s
                     }
-                    out[dst + j * ow + i] = if (relu && s < 0f) 0f else s
                 }
             }
         }
         return FMap(conv.cout, oh, ow, out)
     }
 
+    /**
+     * Runs [body] over 0 until [count] in contiguous chunks, on the pool when the layer is big
+     * enough ([costPerItem] multiply-adds per item) to be worth it; the caller runs one chunk.
+     */
+    private inline fun parallel(count: Int, costPerItem: Long, crossinline body: (Int, Int) -> Unit) {
+        val threads = min(THREADS, count)
+        if (threads <= 1 || count * costPerItem < PARALLEL_MIN_WORK) {
+            body(0, count)
+            return
+        }
+        val latch = CountDownLatch(threads - 1)
+        var failure: Throwable? = null
+        val chunk = (count + threads - 1) / threads
+        for (t in 1 until threads) {
+            val from = t * chunk
+            val to = min(count, from + chunk)
+            pool.execute {
+                try {
+                    if (from < to) body(from, to)
+                } catch (e: Throwable) {
+                    synchronized(latch) { failure = e }
+                } finally {
+                    latch.countDown()
+                }
+            }
+        }
+        body(0, min(count, chunk))
+        latch.await()
+        synchronized(latch) { failure }?.let { throw it }
+    }
+
     companion object {
         const val INPUT = 224
         const val OUTPUT = 112
         private const val MAGIC = 0x50474E31 // "PGN1"
+
+        /** Worker threads (including the caller); phones have 4-8 cores, some of them slow. */
+        private val THREADS = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+
+        /** Layers below this many multiply-adds run on the calling thread only. */
+        private const val PARALLEL_MIN_WORK = 400_000L
+
+        private val pool: ExecutorService by lazy {
+            Executors.newFixedThreadPool(max(1, THREADS - 1)) { r ->
+                Thread(r, "pagenet").apply { isDaemon = true }
+            }
+        }
 
         /**
          * Reads weights written by the training exporter: magic, layer count, then per layer

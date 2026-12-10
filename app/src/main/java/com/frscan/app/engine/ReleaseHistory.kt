@@ -26,6 +26,22 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.8.1",
+            date = "2026-12-10",
+            summaryEn = "Auto-clean finds the page more than twice as fast, so large photo imports finish much sooner.",
+            summaryAr = "التنظيف التلقائي يكتشف الصفحة بسرعة تزيد عن الضعف، فينتهي استيراد الصور الكثيرة أسرع بكثير.",
+            improvedEn = listOf(
+                "The page detector uses several processor cores and does its work in fewer steps",
+                "Each auto-cleaned photo is checked for the paper once instead of twice",
+                "The kept original photo is stored as is instead of being compressed again, saving time on every page"
+            ),
+            improvedAr = listOf(
+                "كاشف الصفحات يستخدم أكثر من نواة في المعالج وينجز عمله بخطوات أقل",
+                "كل صورة في التنظيف التلقائي يُبحث فيها عن الورقة مرة واحدة بدل مرتين",
+                "الصورة الأصلية المحفوظة تُخزن كما هي بدل ضغطها من جديد، فيُوفَّر وقت في كل صفحة"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.8.0",
             date = "2026-12-10",
             summaryEn = "A new on-device page detector finds the paper in cluttered photos and crops right on its edge.",
