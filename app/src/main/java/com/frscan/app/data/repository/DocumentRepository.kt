@@ -10,7 +10,8 @@ import com.frscan.app.data.db.PageEntity
 import com.frscan.app.data.storage.ImportProgress
 import com.frscan.app.data.storage.ImportProgressListener
 import com.frscan.app.data.storage.ImportStage
-import com.frscan.app.data.storage.PageStageReporter
+import com.frscan.app.data.storage.LeadPageProgress
+import com.frscan.app.data.storage.PageFileSet
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.data.storage.StorageStats
 import com.frscan.app.engine.IdCardComposer
@@ -22,10 +23,16 @@ import com.frscan.app.engine.PageOrientationCorrector
 import com.frscan.app.engine.PdfImportEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReferenceArray
 
 /** Result of creating a document from scanner/gallery URIs. */
 data class ImportOutcome(
@@ -149,30 +156,22 @@ class DocumentRepository(
 
         try {
             val pages = mutableListOf<PageEntity>()
-            withOrientationSession(detectOrientation) { session ->
-                uris.forEachIndexed { index, uri ->
-                    val files = storage.importUriToPageFiles(
-                        docId = docId,
-                        sourceUri = uri,
-                        autoEnhance = autoEnhance,
-                        applyExif = applyExif,
-                        lockPortrait = lockPortrait,
-                        orientation = session,
-                        reporter = progress?.let { pageReporter(it, index, uris.size) }
+            val imported = withOrientationSession(detectOrientation) { session ->
+                importPhotoPages(docId, uris, autoEnhance, applyExif, lockPortrait, session, progress)
+            }
+            for (files in imported) {
+                if (files != null) {
+                    pages += PageEntity(
+                        documentId = docId,
+                        pageIndex = pages.size,
+                        originalPath = files.originalPath,
+                        processedPath = files.processedPath,
+                        thumbPath = files.thumbPath,
+                        filterType = files.appliedFilter.name,
+                        rotationDegrees = files.rotationDegrees,
+                        updatedAt = now,
+                        sourcePath = files.sourcePath
                     )
-                    if (files != null) {
-                        pages += PageEntity(
-                            documentId = docId,
-                            pageIndex = pages.size,
-                            originalPath = files.originalPath,
-                            processedPath = files.processedPath,
-                            thumbPath = files.thumbPath,
-                            filterType = files.appliedFilter.name,
-                            rotationDegrees = files.rotationDegrees,
-                            updatedAt = now,
-                            sourcePath = files.sourcePath
-                        )
-                    }
                 }
             }
 
@@ -201,19 +200,54 @@ class DocumentRepository(
         }
     }
 
-    /** Adapts the per-page storage callback to whole-import progress (page n of total). */
-    private fun pageReporter(listener: ImportProgressListener, index: Int, total: Int) =
-        object : PageStageReporter {
-            override suspend fun report(
-                stage: ImportStage,
-                previewPath: String?,
-                resultPreviewPath: String?,
-                quad: NormalizedQuad?,
-                turnDegrees: Int
-            ) = listener.onProgress(
-                ImportProgress(index, total, stage, previewPath, resultPreviewPath, quad, turnDegrees)
-            )
+    /**
+     * Imports photo pages, several at a time when the device has the memory and cores for it
+     * ([ScanFileStorage.importParallelism]). Results keep the order of [uris]; null marks a photo
+     * that could not be read. On failure the files of pages already written are removed.
+     */
+    private suspend fun importPhotoPages(
+        docId: Long,
+        uris: List<Uri>,
+        autoEnhance: Boolean,
+        applyExif: Boolean,
+        lockPortrait: Boolean,
+        session: PageOrientationCorrector.OrientationSession?,
+        progress: ImportProgressListener?
+    ): List<PageFileSet?> = coroutineScope {
+        val results = AtomicReferenceArray<PageFileSet?>(uris.size)
+        val lead = progress?.let { LeadPageProgress(it, uris.size) }
+        val gate = Semaphore(storage.importParallelism(uris.size))
+        try {
+            uris.mapIndexed { index, uri ->
+                async {
+                    gate.withPermit {
+                        try {
+                            results.set(
+                                index,
+                                storage.importUriToPageFiles(
+                                    docId = docId,
+                                    sourceUri = uri,
+                                    autoEnhance = autoEnhance,
+                                    applyExif = applyExif,
+                                    lockPortrait = lockPortrait,
+                                    orientation = session,
+                                    reporter = lead?.reporter(index)
+                                )
+                            )
+                        } finally {
+                            lead?.done(index)
+                        }
+                    }
+                }
+            }.awaitAll()
+        } catch (t: Throwable) {
+            withContext(NonCancellable) {
+                for (i in 0 until results.length()) results.get(i)?.let { runCatching { storage.deletePageFiles(it) } }
+            }
+            throw t
         }
+        List(uris.size) { results.get(it) }
+    }
 
     private fun rotatedIds(pages: List<PageEntity>, ids: List<Long>): List<Long> {
         return pages.indices
@@ -434,30 +468,22 @@ class DocumentRepository(
         val now = System.currentTimeMillis()
         val newPages = mutableListOf<PageEntity>()
         try {
-            withOrientationSession(detectOrientation) { session ->
-                uris.forEachIndexed { index, uri ->
-                    val files = storage.importUriToPageFiles(
-                        docId = docId,
-                        sourceUri = uri,
-                        autoEnhance = autoEnhance,
-                        applyExif = applyExif,
-                        lockPortrait = lockPortrait,
-                        orientation = session,
-                        reporter = progress?.let { pageReporter(it, index, uris.size) }
+            val imported = withOrientationSession(detectOrientation) { session ->
+                importPhotoPages(docId, uris, autoEnhance, applyExif, lockPortrait, session, progress)
+            }
+            for (files in imported) {
+                if (files != null) {
+                    newPages += PageEntity(
+                        documentId = docId,
+                        pageIndex = 0,
+                        originalPath = files.originalPath,
+                        processedPath = files.processedPath,
+                        thumbPath = files.thumbPath,
+                        filterType = files.appliedFilter.name,
+                        rotationDegrees = files.rotationDegrees,
+                        updatedAt = now,
+                        sourcePath = files.sourcePath
                     )
-                    if (files != null) {
-                        newPages += PageEntity(
-                            documentId = docId,
-                            pageIndex = 0,
-                            originalPath = files.originalPath,
-                            processedPath = files.processedPath,
-                            thumbPath = files.thumbPath,
-                            filterType = files.appliedFilter.name,
-                            rotationDegrees = files.rotationDegrees,
-                            updatedAt = now,
-                            sourcePath = files.sourcePath
-                        )
-                    }
                 }
             }
             if (newPages.isEmpty()) return@withContext AppendOutcome(0)

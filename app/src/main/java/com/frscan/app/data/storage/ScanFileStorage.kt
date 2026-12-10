@@ -1,10 +1,12 @@
 package com.frscan.app.data.storage
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.Build
 import androidx.exifinterface.media.ExifInterface
 import com.frscan.app.data.db.PageEntity
 import com.frscan.app.engine.AutoDocumentDetector
@@ -706,6 +708,27 @@ class ScanFileStorage(private val context: Context) {
 
     fun deleteDocumentFiles(docId: Long) {
         File(scansRoot, "doc_$docId").deleteRecursively()
+    }
+
+    /** Removes the files of a page that was written but never stored in the database. */
+    fun deletePageFiles(files: PageFileSet) {
+        File(files.originalPath).delete()
+        File(files.processedPath).delete()
+        File(files.thumbPath).delete()
+        files.sourcePath?.let { File(it).delete() }
+    }
+
+    /** Photos of one import of [pageCount] pages to process at the same time on this device. */
+    fun importParallelism(pageCount: Int): Int {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return 1
+        val info = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        return ImportParallelism.pagesAtOnce(
+            pageCount = pageCount,
+            cores = Runtime.getRuntime().availableProcessors(),
+            totalRamBytes = info.totalMem,
+            lowRamDevice = am.isLowRamDevice,
+            sdkInt = Build.VERSION.SDK_INT
+        )
     }
 
     fun deletePageFiles(page: PageEntity) {

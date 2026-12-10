@@ -26,6 +26,22 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.8.2",
+            date = "2026-12-10",
+            summaryEn = "Importing many photos at once is faster: phones with enough memory now work on two or three photos at the same time.",
+            summaryAr = "استيراد صور كثيرة مرة واحدة أصبح أسرع: الهواتف ذات الذاكرة الكافية تعالج الآن صورتين أو ثلاثاً في الوقت نفسه.",
+            improvedEn = listOf(
+                "Batch imports process two or three photos at the same time on phones with 4 GB of memory or more, and keep the page order",
+                "Smaller and older phones keep importing one photo at a time, so large batches stay safe",
+                "The progress screen follows the pages in order without jumping back"
+            ),
+            improvedAr = listOf(
+                "الاستيراد الجماعي يعالج صورتين أو ثلاثاً في الوقت نفسه على الهواتف ذات ذاكرة 4 جيجابايت أو أكثر، مع الحفاظ على ترتيب الصفحات",
+                "الهواتف الأصغر والأقدم تواصل الاستيراد صورة بصورة، فتبقى الدفعات الكبيرة آمنة",
+                "شاشة التقدم تتابع الصفحات بالترتيب دون أن ترجع للخلف"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.8.1",
             date = "2026-12-10",
             summaryEn = "Auto-clean finds the page more than twice as fast, so large photo imports finish much sooner.",

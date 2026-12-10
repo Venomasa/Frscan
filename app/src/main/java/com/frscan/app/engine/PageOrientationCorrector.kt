@@ -40,12 +40,18 @@ class PageOrientationCorrector(private val context: Context) {
     private val tessRoot: File get() = File(context.filesDir, "tesseract")
     private val installLock = Any()
 
-    /** Opens a session for one import batch; the OCR engine is created lazily and freed on close. */
+    /**
+     * Opens a session for one import batch; the OCR engine is created lazily and freed on close.
+     * [OrientationSession.detectRotation] may be called from several threads at once.
+     */
     fun openSession(): OrientationSession = OrientationSession()
 
     inner class OrientationSession : Closeable {
         private var tess: TessBaseAPI? = null
         private var tessFailed = false
+
+        /** Several pages of one import may be checked at once; the OCR engine reads one at a time. */
+        private val ocrLock = Any()
 
         /**
          * Returns the clockwise rotation (0, 90, 180 or 270) that shows [page] (decoded, upright
@@ -96,20 +102,22 @@ class PageOrientationCorrector(private val context: Context) {
             var confidence90: Int? = null
             var confidence270: Int? = null
             val band = turned.ocrBand
-            val api = engine()
-            if (band != null && api != null) {
-                val sample = cropColumnsTurned(page, TextBand(band.top + x0, band.bottom + x0), scale)
-                if (sample != null) {
-                    try {
-                        confidence90 = readConfidence(api, sample)
-                        val flipped = rotate(sample, 180f)
+            synchronized(ocrLock) {
+                val api = engine()
+                if (band != null && api != null) {
+                    val sample = cropColumnsTurned(page, TextBand(band.top + x0, band.bottom + x0), scale)
+                    if (sample != null) {
                         try {
-                            confidence270 = readConfidence(api, flipped)
+                            confidence90 = readConfidence(api, sample)
+                            val flipped = rotate(sample, 180f)
+                            try {
+                                confidence270 = readConfidence(api, flipped)
+                            } finally {
+                                flipped.recycle()
+                            }
                         } finally {
-                            flipped.recycle()
+                            sample.recycle()
                         }
-                    } finally {
-                        sample.recycle()
                     }
                 }
             }
@@ -125,19 +133,21 @@ class PageOrientationCorrector(private val context: Context) {
             val band = analysis.ocrBand ?: return false
             // Without OCR the layout vote alone is not trusted: report-style pages (tables, bold
             // headers) can read as upside down when they are not, and a wrong flip is worse
-            val api = engine() ?: return false
-            val sample = cropSample(page, TextBand(band.top + y0, band.bottom + y0), scale) ?: return false
-            try {
-                val confidenceAsIs = readConfidence(api, sample)
-                val rotated = rotate(sample, 180f)
-                val confidenceRotated = try {
-                    readConfidence(api, rotated)
+            synchronized(ocrLock) {
+                val api = engine() ?: return false
+                val sample = cropSample(page, TextBand(band.top + y0, band.bottom + y0), scale) ?: return false
+                try {
+                    val confidenceAsIs = readConfidence(api, sample)
+                    val rotated = rotate(sample, 180f)
+                    val confidenceRotated = try {
+                        readConfidence(api, rotated)
+                    } finally {
+                        rotated.recycle()
+                    }
+                    return OcrOrientationRule.shouldRotate180(confidenceAsIs, confidenceRotated)
                 } finally {
-                    rotated.recycle()
+                    sample.recycle()
                 }
-                return OcrOrientationRule.shouldRotate180(confidenceAsIs, confidenceRotated)
-            } finally {
-                sample.recycle()
             }
         }
 
@@ -162,7 +172,7 @@ class PageOrientationCorrector(private val context: Context) {
             }
         }
 
-        override fun close() {
+        override fun close() = synchronized(ocrLock) {
             tess?.let { runCatching { it.recycle() } }
             tess = null
         }
