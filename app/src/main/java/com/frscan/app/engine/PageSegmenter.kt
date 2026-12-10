@@ -2,6 +2,7 @@ package com.frscan.app.engine
 
 import java.io.DataInputStream
 import java.io.InputStream
+import java.lang.ref.SoftReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -16,7 +17,8 @@ import kotlin.math.min
  * mirrors the training model exactly. Input is the photo squeezed to [INPUT] x [INPUT] RGB; the
  * output is a sheet probability map of [OUTPUT] x [OUTPUT]. Large layers are split by channel
  * across a few CPU cores; every channel is still computed in the same order, so the result does
- * not depend on the number of threads.
+ * not depend on the number of threads. Feature maps are reused between layers and between calls
+ * (see [Buffers]) instead of allocating about 19 MB of arrays per photo.
  */
 class PageSegmenter private constructor(private val convs: List<Conv>) {
 
@@ -26,6 +28,26 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
 
     private var next = 0
     private fun take(): Conv = convs[next++]
+
+    /**
+     * Free feature-map arrays by exact size. Every layer overwrites its whole output, so a reused
+     * array needs no clearing. Held softly: the platform may drop it when memory runs low.
+     */
+    private class Buffers {
+        private val free = HashMap<Int, ArrayDeque<FloatArray>>()
+        fun obtain(size: Int): FloatArray = free[size]?.removeLastOrNull() ?: FloatArray(size)
+        fun recycle(v: FloatArray) {
+            free.getOrPut(v.size) { ArrayDeque() }.addLast(v)
+        }
+    }
+
+    private var buffersRef = SoftReference<Buffers>(null)
+    private var buffers = Buffers()
+
+    private fun alloc(size: Int) = buffers.obtain(size)
+    private fun release(vararg maps: FMap) {
+        for (m in maps) buffers.recycle(m.v)
+    }
 
     /** Sheet probability (0..1) per cell, row-major [OUTPUT] x [OUTPUT]. [pixels] is ARGB. */
     @Synchronized
@@ -37,33 +59,45 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
 
     private fun run(small: IntArray): FloatArray {
         next = 0
-        var x = input(small)
-        x = full3x3(x, take(), stride = 2, relu = true)               // stem
-        x = depthwise(x, take(), stride = 1, relu = true)
-        val x0 = pointwise(x, take(), relu = true)
-        var y = inverted(x0, 2)
-        val x1 = inverted(y, 1)
-        y = inverted(x1, 2)
-        val x2 = inverted(y, 1)
-        y = inverted(x2, 2)
-        y = inverted(y, 1)
-        val x3 = inverted(y, 1)
-        y = inverted(x3, 2)
-        y = inverted(y, 1)
-        var x4 = inverted(y, 1)
+        buffers = buffersRef.get() ?: Buffers().also { buffersRef = SoftReference(it) }
+        val input = input(small)
+        val stem = full3x3(input, take(), stride = 2, relu = true)
+        release(input)
+        val dw = depthwise(stem, take(), stride = 1, relu = true)
+        release(stem)
+        val x0 = pointwise(dw, take(), relu = true)
+        release(dw)
+        val x1 = invertedPair(inverted(x0, 2))
+        val x2 = invertedPair(inverted(x1, 2))
+        val x3 = invertedPair(invertedPair(inverted(x2, 2)))
+        var x4 = invertedPair(invertedPair(inverted(x3, 2)))
         x4 = addContext(x4, take())
-        y = up(x4, x3)
-        y = up(y, x2)
-        y = up(y, x1)
-        y = up(y, x0)
-        val logits = full3x3(y, take(), stride = 1, relu = false)
+        val u3 = up(x4, x3)
+        release(x4, x3)
+        val u2 = up(u3, x2)
+        release(u3, x2)
+        val u1 = up(u2, x1)
+        release(u2, x1)
+        val u0 = up(u1, x0)
+        release(u1, x0)
+        val logits = full3x3(u0, take(), stride = 1, relu = false)
+        release(u0)
         check(next == convs.size)
-        return FloatArray(logits.v.size) { 1f / (1f + kotlin.math.exp(-logits.v[it])) }
+        val prob = FloatArray(logits.v.size) { 1f / (1f + kotlin.math.exp(-logits.v[it])) }
+        release(logits)
+        return prob
+    }
+
+    /** One more stride-1 block on [x], which is released once consumed. */
+    private fun invertedPair(x: FMap): FMap {
+        val y = inverted(x, 1)
+        release(x)
+        return y
     }
 
     private fun input(small: IntArray): FMap {
         val n = INPUT
-        val v = FloatArray(3 * n * n)
+        val v = alloc(3 * n * n)
         val plane = n * n
         for (i in 0 until plane) {
             val c = small[i]
@@ -76,9 +110,11 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
 
     /** 1x1 expand, 3x3 depthwise, 1x1 project; residual when shape is kept. */
     private fun inverted(x: FMap, stride: Int): FMap {
-        var y = pointwise(x, take(), relu = true)
-        y = depthwise(y, take(), stride, relu = true)
-        y = pointwise(y, take(), relu = false)
+        val expanded = pointwise(x, take(), relu = true)
+        val filtered = depthwise(expanded, take(), stride, relu = true)
+        release(expanded)
+        val y = pointwise(filtered, take(), relu = false)
+        release(filtered)
         if (stride == 1 && y.c == x.c) {
             for (i in y.v.indices) y.v[i] += x.v[i]
         }
@@ -105,7 +141,7 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
     private fun up(x: FMap, skip: FMap): FMap {
         val oh = skip.h
         val ow = skip.w
-        val v = FloatArray((x.c + skip.c) * oh * ow)
+        val v = alloc((x.c + skip.c) * oh * ow)
         val ys0 = IntArray(oh)
         val ys1 = IntArray(oh)
         val fy = FloatArray(oh)
@@ -142,14 +178,19 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
             }
         }
         System.arraycopy(skip.v, 0, v, x.c * oh * ow, skip.v.size)
-        var y = pointwise(FMap(x.c + skip.c, oh, ow, v), take(), relu = true)
-        y = depthwise(y, take(), 1, relu = true)
-        return pointwise(y, take(), relu = true)
+        val joined = FMap(x.c + skip.c, oh, ow, v)
+        val mixed = pointwise(joined, take(), relu = true)
+        release(joined)
+        val filtered = depthwise(mixed, take(), 1, relu = true)
+        release(mixed)
+        val y = pointwise(filtered, take(), relu = true)
+        release(filtered)
+        return y
     }
 
     private fun pointwise(x: FMap, conv: Conv, relu: Boolean): FMap {
         val hw = x.h * x.w
-        val out = FloatArray(conv.cout * hw)
+        val out = alloc(conv.cout * hw)
         val cin = x.c
         val wt = conv.w
         val xv = x.v
@@ -206,7 +247,7 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
     private fun depthwise(x: FMap, conv: Conv, stride: Int, relu: Boolean): FMap {
         val oh = (x.h - 1) / stride + 1
         val ow = (x.w - 1) / stride + 1
-        val out = FloatArray(x.c * oh * ow)
+        val out = alloc(x.c * oh * ow)
         val xv = x.v
         val wt = conv.w
         parallel(x.c, oh.toLong() * ow * 9) { from, to ->
@@ -248,32 +289,58 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
         return FMap(x.c, oh, ow, out)
     }
 
+    /**
+     * Full 3x3 convolution. Each output row starts at the bias and receives whole input rows times
+     * one weight, in the order ci, ky, kx (the same summation order per output as a direct loop,
+     * so the result is unchanged); the interior loop has no branches and only the outer columns,
+     * where taps fall outside the input, are handled one by one.
+     */
     private fun full3x3(x: FMap, conv: Conv, stride: Int, relu: Boolean): FMap {
         val oh = (x.h - 1) / stride + 1
         val ow = (x.w - 1) / stride + 1
-        val out = FloatArray(conv.cout * oh * ow)
+        val out = alloc(conv.cout * oh * ow)
+        val xv = x.v
+        val wt = conv.w
+        val xw = x.w
+        val xh = x.h
+        // Output columns whose three taps all lie inside the input
+        var iLo = 0
+        while (iLo < ow && iLo * stride - 1 < 0) iLo++
+        var iHi = ow - 1
+        while (iHi >= 0 && iHi * stride + 1 >= xw) iHi--
         parallel(conv.cout, oh.toLong() * ow * x.c * 9) { from, to ->
             for (co in from until to) {
-                val dst = co * oh * ow
+                val dst0 = co * oh * ow
                 for (j in 0 until oh) {
-                    for (i in 0 until ow) {
-                        var s = conv.b[co]
-                        for (ci in 0 until x.c) {
-                            val src = ci * x.h * x.w
-                            val wb = (co * x.c + ci) * 9
-                            for (ky in 0 until 3) {
-                                val yy = j * stride - 1 + ky
-                                if (yy < 0 || yy >= x.h) continue
-                                val row = src + yy * x.w
-                                for (kx in 0 until 3) {
+                    val dst = dst0 + j * ow
+                    java.util.Arrays.fill(out, dst, dst + ow, conv.b[co])
+                    for (ci in 0 until x.c) {
+                        val src = ci * xh * xw
+                        val wb = (co * x.c + ci) * 9
+                        for (ky in 0 until 3) {
+                            val yy = j * stride - 1 + ky
+                            if (yy < 0 || yy >= xh) continue
+                            val row = src + yy * xw
+                            for (kx in 0 until 3) {
+                                val wv = wt[wb + ky * 3 + kx]
+                                for (i in 0 until iLo) {
                                     val xx = i * stride - 1 + kx
-                                    if (xx < 0 || xx >= x.w) continue
-                                    s += conv.w[wb + ky * 3 + kx] * x.v[row + xx]
+                                    if (xx in 0 until xw) out[dst + i] += wv * xv[row + xx]
+                                }
+                                for (i in iHi + 1 until ow) {
+                                    val xx = i * stride - 1 + kx
+                                    if (xx in 0 until xw) out[dst + i] += wv * xv[row + xx]
+                                }
+                                val off = row + kx - 1
+                                if (stride == 1) {
+                                    for (i in iLo..iHi) out[dst + i] += wv * xv[off + i]
+                                } else {
+                                    for (i in iLo..iHi) out[dst + i] += wv * xv[off + i * stride]
                                 }
                             }
                         }
-                        out[dst + j * ow + i] = if (relu && s < 0f) 0f else s
                     }
+                    if (relu) for (i in dst until dst + ow) if (out[i] < 0f) out[i] = 0f
                 }
             }
         }

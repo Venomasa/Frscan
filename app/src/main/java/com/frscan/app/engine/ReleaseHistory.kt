@@ -26,6 +26,24 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.8.4",
+            date = "2026-12-11",
+            summaryEn = "Faster auto-clean imports that use less memory, smaller page files, and full speed from the first import after installing or updating.",
+            summaryAr = "استيراد أسرع بالتنظيف التلقائي مع ذاكرة أقل، وملفات صفحات أصغر، وسرعة كاملة من أول استيراد بعد التثبيت أو التحديث.",
+            improvedEn = listOf(
+                "Auto-clean finds the page on a quick reduced copy of the photo while the full photo is still loading, so each page is ready sooner with the same crop",
+                "The page detector reuses its working memory instead of taking about 19 MB for every photo, which keeps large batch imports smoother on phones with less memory",
+                "The scanning engine is prepared for speed when the app is installed, so the first import after installing or updating no longer runs slowly",
+                "Auto-clean and Enhanced pages take about a fifth less storage with no visible difference, which also makes exported PDFs and backups smaller"
+            ),
+            improvedAr = listOf(
+                "التنظيف التلقائي يحدد الصفحة على نسخة مصغرة سريعة من الصورة بينما تُحمَّل الصورة الكاملة، فتجهز كل صفحة أسرع بنفس القص",
+                "كاشف الصفحات يعيد استخدام ذاكرة العمل بدل حجز نحو 19 ميجابايت لكل صورة، فيصبح الاستيراد الجماعي الكبير أنعم على الهواتف ذات الذاكرة الأقل",
+                "محرك المسح يُجهَّز للسرعة عند تثبيت التطبيق، فلم يعد أول استيراد بعد التثبيت أو التحديث بطيئاً",
+                "صفحات التنظيف التلقائي والتحسين تشغل مساحة أقل بنحو الخُمس دون فرق مرئي، فتصغر أيضاً ملفات PDF المصدّرة والنسخ الاحتياطية"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.8.3",
             date = "2026-12-10",
             summaryEn = "Cleaner auto-clean pages with shadows and colour casts removed, a more accurate page detector, and faster orientation checks.",

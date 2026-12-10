@@ -785,28 +785,44 @@ object AutoDocumentDetector {
         return ((deg + 45f) % 90f + 90f) % 90f - 45f
     }
 
-    /** Box-averages [src] (sw x sh ARGB) down to dw x dh (pure, unit-tested via [detect]). */
+    /**
+     * Box-averages [src] (sw x sh ARGB) down to dw x dh (pure, unit-tested via [detect]). Rows of
+     * one output band are first summed per column, then the columns of each box: the same integer
+     * sums as averaging every box directly, so the result is exact, with fewer reads per pixel.
+     */
     internal fun areaDownsample(src: IntArray, sw: Int, sh: Int, dw: Int, dh: Int): IntArray {
         val out = IntArray(dw * dh)
+        val colR = IntArray(sw)
+        val colG = IntArray(sw)
+        val colB = IntArray(sw)
         for (dy in 0 until dh) {
             val y0 = dy * sh / dh
             val y1 = max(y0 + 1, (dy + 1) * sh / dh)
+            java.util.Arrays.fill(colR, 0)
+            java.util.Arrays.fill(colG, 0)
+            java.util.Arrays.fill(colB, 0)
+            for (y in y0 until y1) {
+                val row = y * sw
+                for (x in 0 until sw) {
+                    val c = src[row + x]
+                    colR[x] += (c ushr 16) and 0xFF
+                    colG[x] += (c ushr 8) and 0xFF
+                    colB[x] += c and 0xFF
+                }
+            }
+            val rows = y1 - y0
             for (dx in 0 until dw) {
                 val x0 = dx * sw / dw
                 val x1 = max(x0 + 1, (dx + 1) * sw / dw)
                 var r = 0L
                 var g = 0L
                 var b = 0L
-                for (y in y0 until y1) {
-                    val row = y * sw
-                    for (x in x0 until x1) {
-                        val c = src[row + x]
-                        r += (c ushr 16) and 0xFF
-                        g += (c ushr 8) and 0xFF
-                        b += c and 0xFF
-                    }
+                for (x in x0 until x1) {
+                    r += colR[x]
+                    g += colG[x]
+                    b += colB[x]
                 }
-                val n = ((y1 - y0) * (x1 - x0)).toLong()
+                val n = (rows * (x1 - x0)).toLong()
                 out[dy * dw + dx] = (0xFF shl 24) or ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (b / n).toInt()
             }
         }

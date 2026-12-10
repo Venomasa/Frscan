@@ -20,7 +20,10 @@ import com.frscan.app.engine.PageFilterType
 import com.frscan.app.engine.PageOrientationCorrector
 import com.frscan.app.engine.PerspectiveCropEngine
 import com.frscan.app.engine.RedactEngine
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -51,6 +54,36 @@ class ScanFileStorage(private val context: Context) {
 
     companion object {
         private const val MAX_STORAGE_DIMENSION = 3600
+
+        /** Long side the reduced decode used for sheet detection keeps at least (twice the detector's work size). */
+        const val DETECT_MIN_SIDE = 800
+
+        /** Largest JPEG reduction (inSampleSize 2, 4 or 8) the reduced detection decode may use. */
+        private const val DETECT_MAX_SAMPLE = 8
+
+        /** Encoder quality of Auto-clean page images (original and Enhanced render), see [importUriToPageFiles]. */
+        const val AUTO_CLEAN_JPEG_QUALITY = 92
+
+        /**
+         * Pure helper (unit-tested): encoder quality of a processed page render. Enhanced pages are
+         * white paper and ink, where q92 is visually lossless (SSIM 0.998) and about a fifth smaller
+         * than q95; other filters keep q95. Baked originals always stay at q96 because crops,
+         * splits and redactions re-encode them.
+         */
+        fun processedJpegQuality(filter: PageFilterType): Int =
+            if (filter == PageFilterType.ENHANCED) AUTO_CLEAN_JPEG_QUALITY else 95
+
+        /**
+         * Pure helper (unit-tested): JPEG reduction for the early sheet-detection decode, the
+         * largest power of two that keeps the long side at least [DETECT_MIN_SIDE]. 1 means the
+         * photo is too small for the reduced decode to save anything.
+         */
+        fun detectionSampleSize(width: Int, height: Int): Int {
+            val longSide = max(width, height)
+            var sample = 1
+            while (sample < DETECT_MAX_SAMPLE && longSide / (sample * 2) >= DETECT_MIN_SIDE) sample *= 2
+            return sample
+        }
         private const val PDF_SOURCES_DIR = "pdf_sources"
 
         /**
@@ -190,15 +223,81 @@ class ScanFileStorage(private val context: Context) {
         val srcFile = File(dir, "src_$token.jpg")
 
         val timer = StageTimer()
-        val decoded = decodeUriSafely(
-            uri = sourceUri,
-            maxDimension = MAX_STORAGE_DIMENSION,
-            applyExif = applyExif,
-            lockPortrait = lockPortrait,
-            keepVerbatimAs = if (autoEnhance) srcFile else null
-        ) ?: return@withContext null
-        timer.lap("decode")
+        val staged = stageUri(sourceUri) ?: return@withContext null
+        try {
+            coroutineScope {
+                // Auto-clean finds the sheet on a reduced JPEG decode while the full photo decodes
+                val early = if (autoEnhance) {
+                    async(Dispatchers.Default) {
+                        runCatching { detectOnReducedJpeg(staged, applyExif, lockPortrait) }.getOrNull()
+                    }
+                } else {
+                    null
+                }
+                val decoded = decodeFileSafely(staged, MAX_STORAGE_DIMENSION, applyExif, lockPortrait)
+                if (decoded == null) {
+                    early?.cancel()
+                    return@coroutineScope null
+                }
+                if (autoEnhance) keepSourceIfVerbatim(staged, decoded, applyExif, lockPortrait, srcFile)
+                timer.lap("decode")
+                buildPageFiles(
+                    decoded, early, autoEnhance, orientation, reporter, timer,
+                    origFile, procFile, thumbFile, srcFile
+                )
+            }
+        } finally {
+            staged.delete()
+        }
+    }
 
+    /** Sheet detection result of the reduced decode; [quad] is null when no sheet was seen. */
+    private class EarlyDetection(val quad: NormalizedQuad?)
+
+    /**
+     * Detects the sheet on a DCT-reduced decode of a JPEG [file] (1/2..1/8 scale, orientation
+     * applied exactly like the full decode). Null when the file is not a JPEG or is too small
+     * for the reduced decode to help; the caller then detects on the full photo.
+     */
+    private fun detectOnReducedJpeg(file: File, applyExif: Boolean, lockPortrait: Boolean): EarlyDetection? {
+        val isJpeg = file.inputStream().use { it.read() == 0xFF && it.read() == 0xD8 && it.read() == 0xFF }
+        if (!isJpeg) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sample = detectionSampleSize(bounds.outWidth, bounds.outHeight)
+        if (sample < 2) return null
+        val raw = BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+        ) ?: return null
+        val reduced = applyExifAndScale(raw, exifOrientation(file, applyExif, lockPortrait), Int.MAX_VALUE)
+        try {
+            val w = reduced.width
+            val h = reduced.height
+            val pixels = IntArray(w * h)
+            reduced.getPixels(pixels, 0, w, 0, 0, w, h)
+            return EarlyDetection(AutoDocumentDetector.detect(pixels, w, h))
+        } finally {
+            reduced.recycle()
+        }
+    }
+
+    private suspend fun buildPageFiles(
+        decoded: Bitmap,
+        early: Deferred<EarlyDetection?>?,
+        autoEnhance: Boolean,
+        orientation: PageOrientationCorrector.OrientationSession?,
+        reporter: PageStageReporter?,
+        timer: StageTimer,
+        origFile: File,
+        procFile: File,
+        thumbFile: File,
+        srcFile: File
+    ): PageFileSet? {
         val owned = ArrayList<Bitmap>(3).apply { add(decoded) }
         val written = ArrayList<File>(4)
         if (srcFile.exists()) written += srcFile
@@ -218,7 +317,8 @@ class ScanFileStorage(private val context: Context) {
                 }
                 timer.lap("keep source")
                 reporter?.report(ImportStage.DETECTING, preview)
-                quad = AutoDocumentDetector.detectDocumentQuad(decoded)
+                val found = early?.await()
+                quad = if (found != null) found.quad else AutoDocumentDetector.detectDocumentQuad(decoded)
                 timer.lap("detect")
                 if (quad != null) {
                     reporter?.report(ImportStage.CROPPING, preview, quad = quad)
@@ -250,7 +350,8 @@ class ScanFileStorage(private val context: Context) {
             written += origFile
             written += procFile
             written += thumbFile
-            writeJpeg(base, origFile, quality = 96)
+            // The straightened Auto-clean crop is written once here (the photo itself is kept as src)
+            writeJpeg(base, origFile, quality = if (autoEnhance) AUTO_CLEAN_JPEG_QUALITY else 96)
             if (targetFilter == PageFilterType.ORIGINAL && rotation == 0) {
                 atomicCopyFile(origFile, procFile)
                 writeThumbnail(base, thumbFile)
@@ -260,13 +361,13 @@ class ScanFileStorage(private val context: Context) {
                 } else {
                     ImageFilterEngine.processBitmap(base, targetFilter, rotation).also { owned += it }
                 }
-                writeJpeg(processed, procFile, quality = 95)
+                writeJpeg(processed, procFile, quality = processedJpegQuality(targetFilter))
                 writeThumbnail(processed, thumbFile)
             }
             timer.lap("save")
             timer.log("import page")
             success = true
-            PageFileSet(
+            return PageFileSet(
                 originalPath = origFile.absolutePath,
                 processedPath = procFile.absolutePath,
                 thumbPath = thumbFile.absolutePath,
@@ -358,7 +459,7 @@ class ScanFileStorage(private val context: Context) {
                     } else {
                         val filtered = ImageFilterEngine.processBitmap(decoded, filterType, 0)
                         try {
-                            writeJpeg(filtered, procFile, quality = 95)
+                            writeJpeg(filtered, procFile, quality = processedJpegQuality(filterType))
                             writeThumbnail(filtered, thumbFile)
                         } finally {
                             filtered.recycle()
@@ -448,7 +549,7 @@ class ScanFileStorage(private val context: Context) {
         }
 
         try {
-            writeJpeg(processed, File(processedPath), quality = 95)
+            writeJpeg(processed, File(processedPath), quality = processedJpegQuality(filterType))
             writeThumbnail(processed, File(thumbPath))
             true
         } finally {
@@ -619,7 +720,7 @@ class ScanFileStorage(private val context: Context) {
             writeJpeg(secondBmp, secondOrig, quality = 96)
             val secondProcessed = ImageFilterEngine.processBitmap(secondBmp, filter, 0)
             try {
-                writeJpeg(secondProcessed, secondProc, quality = 95)
+                writeJpeg(secondProcessed, secondProc, quality = processedJpegQuality(filter))
                 writeThumbnail(secondProcessed, secondThumb)
             } finally {
                 secondProcessed.recycle()
@@ -659,13 +760,10 @@ class ScanFileStorage(private val context: Context) {
         val staged = ArrayList<Pair<File, File>>(3)
         try {
             staged += stageJpeg(bakedOriginal, File(page.originalPath), quality = 96)
-            val filtered = ImageFilterEngine.processBitmap(
-                bakedOriginal,
-                filterOverride ?: PageFilterType.fromString(page.filterType),
-                rotationDegrees = rotationDegrees
-            )
+            val filter = filterOverride ?: PageFilterType.fromString(page.filterType)
+            val filtered = ImageFilterEngine.processBitmap(bakedOriginal, filter, rotationDegrees = rotationDegrees)
             try {
-                staged += stageJpeg(filtered, File(page.processedPath), quality = 95)
+                staged += stageJpeg(filtered, File(page.processedPath), quality = processedJpegQuality(filter))
                 val thumb = scaleBitmapCopy(filtered, maxDim = 420)
                 try {
                     staged += stageJpeg(thumb, File(page.thumbPath), quality = 80)
@@ -835,37 +933,38 @@ class ScanFileStorage(private val context: Context) {
         return sum
     }
 
+    /** Copies [uri] into a temporary file the caller deletes; null when it cannot be read. */
+    private fun stageUri(uri: Uri): File? {
+        val stagedFile = File(cameraTempDir, "uri_${UUID.randomUUID().toString().take(12)}.tmp")
+        val copied = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(stagedFile).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+                true
+            } ?: false
+        }.getOrDefault(false)
+        if (!copied || !stagedFile.exists() || stagedFile.length() == 0L) {
+            stagedFile.delete()
+            return null
+        }
+        return stagedFile
+    }
+
     private fun decodeUriSafely(
         uri: Uri,
         maxDimension: Int,
         applyExif: Boolean = true,
-        lockPortrait: Boolean = false,
-        keepVerbatimAs: File? = null
+        lockPortrait: Boolean = false
     ): Bitmap? {
-        val resolver = context.contentResolver
-        val stagedFile = File(cameraTempDir, "uri_${UUID.randomUUID().toString().take(12)}.tmp")
+        val stagedFile = stageUri(uri) ?: return null
         return try {
-            val copied = runCatching {
-                resolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(stagedFile).use { output ->
-                        input.copyTo(output, bufferSize = 32 * 1024)
-                    }
-                    true
-                } ?: false
-            }.getOrDefault(false)
-            if (!copied || !stagedFile.exists() || stagedFile.length() == 0L) {
-                return null
-            }
-            val bitmap = decodeFileSafely(
+            decodeFileSafely(
                 file = stagedFile,
                 maxDimension = maxDimension,
                 applyExif = applyExif,
                 lockPortrait = lockPortrait
             )
-            if (bitmap != null && keepVerbatimAs != null) {
-                keepSourceIfVerbatim(stagedFile, bitmap, applyExif, lockPortrait, keepVerbatimAs)
-            }
-            bitmap
         } finally {
             stagedFile.delete()
         }
@@ -900,17 +999,7 @@ class ScanFileStorage(private val context: Context) {
         lockPortrait: Boolean = false
     ): Bitmap? {
         if (!file.exists()) return null
-        val rawOrientation = if (applyExif) {
-            runCatching {
-                ExifInterface(file.absolutePath).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
-                )
-            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-        } else {
-            ExifInterface.ORIENTATION_NORMAL
-        }
-        val orientation = normalizePortraitExif(rawOrientation, lockPortrait)
+        val orientation = exifOrientation(file, applyExif, lockPortrait)
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -923,6 +1012,21 @@ class ScanFileStorage(private val context: Context) {
         }
         val raw = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
         return applyExifAndScale(raw, orientation, maxDimension)
+    }
+
+    /** EXIF orientation the decode applies to [file] (normal when [applyExif] is off). */
+    private fun exifOrientation(file: File, applyExif: Boolean, lockPortrait: Boolean): Int {
+        val rawOrientation = if (applyExif) {
+            runCatching {
+                ExifInterface(file.absolutePath).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        } else {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        return normalizePortraitExif(rawOrientation, lockPortrait)
     }
 
     private fun computeSampleSize(width: Int, height: Int, maxDim: Int): Int {

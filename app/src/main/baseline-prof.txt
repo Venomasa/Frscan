@@ -1,0 +1,16 @@
+Lcom/frscan/app/engine/**;
+HSPLcom/frscan/app/engine/**;->**(**)**
+Lcom/frscan/app/data/storage/**;
+HSPLcom/frscan/app/data/storage/**;->**(**)**
+Lcom/frscan/app/data/repository/**;
+HSPLcom/frscan/app/data/repository/**;->**(**)**
+Lcom/frscan/app/data/db/**;
+HSPLcom/frscan/app/data/db/**;->**(**)**
+Lcom/frscan/app/ui/**;
+HSPLcom/frscan/app/ui/**;->**(**)**
+Lcom/frscan/app/MainActivity;
+HSPLcom/frscan/app/MainActivity;->**(**)**
+Lcom/frscan/app/FrscanApp;
+HSPLcom/frscan/app/FrscanApp;->**(**)**
+Lcom/frscan/app/AppContainer;
+HSPLcom/frscan/app/AppContainer;->**(**)**
