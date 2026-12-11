@@ -112,6 +112,12 @@ object AutoDocumentDetector {
     private const val SELF_CHECK_HULL_MAX_AREA = 0.9f
     private const val SELF_CHECK_HULL_MIN_AGREE = 0.9f
 
+    /** Zoom-in second look defaults (see [zoomMaxShare]); chosen on half of the held-out photos. */
+    private const val ZOOM_MIN_SHARE = 0.003f
+    private const val ZOOM_MAX_SHARE = 0.16f
+    private const val ZOOM_MIN_AGREE = 0.8f
+    private const val ZOOM_MARGIN = 0.3
+
     /** How far (share of the long side) a mask edge may be snapped onto the photo's real edge. */
     private const val SNAP_RADIUS = 0.012f
 
@@ -153,14 +159,109 @@ object AutoDocumentDetector {
         rankedCandidates(pixels, width, height, limit = 1).firstOrNull()?.quad
 
     /** Accepted sheet candidates, best first (at most [limit]). */
-    internal fun rankedCandidates(pixels: IntArray, width: Int, height: Int, limit: Int = 3): List<Candidate> {
+    internal fun rankedCandidates(pixels: IntArray, width: Int, height: Int, limit: Int = 3): List<Candidate> =
+        rankedCandidates(pixels, width, height, limit, secondLook = true)
+
+    private fun rankedCandidates(pixels: IntArray, width: Int, height: Int, limit: Int, secondLook: Boolean): List<Candidate> {
         if (width < 64 || height < 64 || pixels.size < width * height) return emptyList()
-        val net = segmenter()
-        val scene = if (net != null) {
-            maskScene(net, pixels, width, height) ?: return emptyList()
-        } else {
-            prepare(pixels, width, height)
+        val net = segmenter() ?: return candidates(prepare(pixels, width, height), limit)
+        val prob = net.segment(pixels, width, height)
+        val result = maskScene(prob, pixels, width, height)?.let { candidates(it, limit) }.orEmpty()
+        if (!secondLook) return result
+        val zoomed = zoomIn(prob, pixels, width, height) ?: return result
+        return (listOf(zoomed) + result).take(limit)
+    }
+
+    /**
+     * Largest share of the frame the network's sheet may cover for the zoom-in second look (0
+     * turns it off). Every edge threshold is relative to the frame, so a sheet under about a tenth
+     * of it is never found; detecting again on the photo cut around it lets it fill the frame.
+     * Paper 4: held-out gross failures 6.5 to 5.6 percent, sheets under a fifth of the frame
+     * 31 to 12 percent, no more crops on photos without paper.
+     */
+    @Volatile
+    internal var zoomMaxShare = ZOOM_MAX_SHARE
+
+    /** Agreement with the full photo's mask the zoomed crop needs, so a stray blob is not cropped to. */
+    @Volatile
+    internal var zoomMinAgree = ZOOM_MIN_AGREE
+
+    /**
+     * Second look for a small sheet: detects again (once, without a further zoom) on the photo cut
+     * around the mask's largest blob, grown by [ZOOM_MARGIN] of its size on each side, and maps
+     * the crop back. Null when the blob is too small or large, or the crop disagrees with the mask.
+     */
+    private fun zoomIn(prob: FloatArray, pixels: IntArray, width: Int, height: Int): Candidate? {
+        val n = PageSegmenter.OUTPUT
+        val blob = largestBlob(prob, n) ?: return null
+        val share = blob[0].toFloat() / (n * n)
+        if (share < ZOOM_MIN_SHARE || share > zoomMaxShare) return null
+        val bx0 = blob[1].toDouble() / n
+        val by0 = blob[2].toDouble() / n
+        val bx1 = (blob[3] + 1).toDouble() / n
+        val by1 = (blob[4] + 1).toDouble() / n
+        val mx = (bx1 - bx0) * ZOOM_MARGIN
+        val my = (by1 - by0) * ZOOM_MARGIN
+        val cx0 = ((bx0 - mx).coerceAtLeast(0.0) * width).toInt()
+        val cy0 = ((by0 - my).coerceAtLeast(0.0) * height).toInt()
+        val cx1 = ((bx1 + mx).coerceAtMost(1.0) * width).toInt()
+        val cy1 = ((by1 + my).coerceAtMost(1.0) * height).toInt()
+        val cw = cx1 - cx0
+        val ch = cy1 - cy0
+        if (cw < 64 || ch < 64 || (cw >= width && ch >= height)) return null
+        val crop = IntArray(cw * ch)
+        for (y in 0 until ch) System.arraycopy(pixels, (cy0 + y) * width + cx0, crop, y * cw, cw)
+        val found = rankedCandidates(crop, cw, ch, limit = 1, secondLook = false).firstOrNull() ?: return null
+        val q = found.quad
+        fun mx(v: Float) = ((cx0 + v.toDouble() * cw) / width).toFloat()
+        fun my(v: Float) = ((cy0 + v.toDouble() * ch) / height).toFloat()
+        val mapped = NormalizedQuad(
+            mx(q.topLeftX), my(q.topLeftY), mx(q.topRightX), my(q.topRightY),
+            mx(q.bottomRightX), my(q.bottomRightY), mx(q.bottomLeftX), my(q.bottomLeftY)
+        )
+        if (maskAgreement(prob, mapped) < zoomMinAgree) return null
+        return Candidate(mapped, found.score, found.support)
+    }
+
+    /**
+     * Largest 4-connected area of [n] x [n] mask cells above one half, as (cells, x0, y0, x1, y1)
+     * with its bounding box in cells; null when no cell is above one half.
+     */
+    internal fun largestBlob(mask: FloatArray, n: Int): IntArray? {
+        val seen = BooleanArray(n * n)
+        val stack = IntArray(n * n)
+        var best: IntArray? = null
+        for (start in 0 until n * n) {
+            if (seen[start] || mask[start] <= 0.5f) continue
+            var sp = 0
+            stack[sp++] = start
+            seen[start] = true
+            var size = 0
+            var x0 = n
+            var y0 = n
+            var x1 = -1
+            var y1 = -1
+            while (sp > 0) {
+                val c = stack[--sp]
+                size++
+                val x = c % n
+                val y = c / n
+                if (x < x0) x0 = x
+                if (x > x1) x1 = x
+                if (y < y0) y0 = y
+                if (y > y1) y1 = y
+                if (x > 0 && !seen[c - 1] && mask[c - 1] > 0.5f) { seen[c - 1] = true; stack[sp++] = c - 1 }
+                if (x < n - 1 && !seen[c + 1] && mask[c + 1] > 0.5f) { seen[c + 1] = true; stack[sp++] = c + 1 }
+                if (y > 0 && !seen[c - n] && mask[c - n] > 0.5f) { seen[c - n] = true; stack[sp++] = c - n }
+                if (y < n - 1 && !seen[c + n] && mask[c + n] > 0.5f) { seen[c + n] = true; stack[sp++] = c + n }
+            }
+            if (best == null || size > best[0]) best = intArrayOf(size, x0, y0, x1, y1)
         }
+        return best
+    }
+
+    /** Line search on a prepared [scene]: accepted sheets, best first (at most [limit]). */
+    private fun candidates(scene: Scene, limit: Int): List<Candidate> {
         val lines = findLines(scene)
         val profiles = ArrayList<EdgeProfile>(lines.size + 4)
         for ((theta, rho) in lines) profiles += EdgeProfile(scene, theta, rho.toFloat(), frame = false)
@@ -478,8 +579,7 @@ object AutoDocumentDetector {
      * Scene whose "paperness" is the network's sheet probability (0..255), resized to the working
      * resolution. Null when the network sees no sheet at all.
      */
-    private fun maskScene(net: PageSegmenter, pixels: IntArray, width: Int, height: Int): Scene? {
-        val prob = net.segment(pixels, width, height)
+    private fun maskScene(prob: FloatArray, pixels: IntArray, width: Int, height: Int): Scene? {
         val n = PageSegmenter.OUTPUT
         var on = 0
         for (p in prob) if (p > 0.5f) on++

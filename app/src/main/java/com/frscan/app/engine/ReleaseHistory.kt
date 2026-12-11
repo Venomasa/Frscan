@@ -26,6 +26,18 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.8.8",
+            date = "2026-12-11",
+            summaryEn = "Auto-crop now finds small documents, such as an ID card or a receipt photographed from a distance.",
+            summaryAr = "القص التلقائي صار يجد المستندات الصغيرة، مثل بطاقة الهوية أو الإيصال المصوَّر من بعيد.",
+            improvedEn = listOf(
+                "When the page takes up only a small part of the photo, the detector takes a second, closer look around it, so ID cards, passports and receipts on a desk are cropped right far more often, with no extra crops on photos without paper"
+            ),
+            improvedAr = listOf(
+                "عندما تشغل الصفحة جزءاً صغيراً من الصورة، يلقي الكاشف نظرة ثانية أقرب حولها، فتُقص بطاقات الهوية وجوازات السفر والإيصالات الموضوعة على مكتب صحيحة في حالات أكثر بكثير، دون أي قص زائد للصور التي لا تحتوي على ورق"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.8.7",
             date = "2026-12-11",
             summaryEn = "Book split now places its divider on the fold between the two pages for you.",

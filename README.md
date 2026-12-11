@@ -6,7 +6,7 @@
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
     <img src="https://img.shields.io/badge/Download-APK%2011.71%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.8.7-0F172A?style=flat-square" alt="Version 1.8.7" />
+  <img src="https://img.shields.io/badge/Version-1.8.8-0F172A?style=flat-square" alt="Version 1.8.8" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -122,7 +122,7 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   - `MinimalPdfWriter`: pure-Kotlin streaming PDF writer (`/DCTDecode` JPEG pass-through, exact byte-offset `xref`) that can mix in vector pages
   - `PdfDocumentReader` &amp; `PdfPageCopier`: pure-Kotlin PDF parser (xref tables and streams, object streams, broken-xref repair) that copies imported pages verbatim into exported PDFs
   - `PageSegmenter`: a small convolutional network (about 285 thousand int8 weights, 0.3 MB) run in pure Kotlin that marks the sheet in a photo, trained on openly licensed document photos plus synthetic page composites
-  - `AutoDocumentDetector`: straight-edge Hough search on the learned sheet mask, four-line sheet scoring, then snapping each side onto the photo's real paper edge
+  - `AutoDocumentDetector`: straight-edge Hough search on the learned sheet mask, four-line sheet scoring, then snapping each side onto the photo's real paper edge, with a second zoomed-in look at sheets that fill only a small part of the photo
   - `PerspectiveCropEngine`: 4-point warp via `android.graphics.Matrix.setPolyToPoly`
   - `RedactEngine` &amp; `BookSplitEngine`: irreversible blackout/mosaic redaction and RTL/LTR spread splitting
   - `ImageFilterEngine`: non-destructive `ColorMatrix` filters (Original, Enhanced, B&W Crisp, Grayscale)
