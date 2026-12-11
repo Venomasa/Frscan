@@ -26,6 +26,24 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.8.6",
+            date = "2026-12-11",
+            summaryEn = "Photos with no paper in them are no longer cropped by mistake, and the crop check is quicker.",
+            summaryAr = "الصور التي لا تحتوي على ورق لم تعد تُقص بالخطأ، وصار فحص القص أسرع.",
+            improvedEn = listOf(
+                "Auto-clean's crop check takes less time for each photo, with exactly the same crops"
+            ),
+            improvedAr = listOf(
+                "فحص القص في التنظيف التلقائي يستغرق وقتاً أقل لكل صورة، بنفس القص تماماً"
+            ),
+            fixedEn = listOf(
+                "Photos without a document, such as an empty desk, are no longer cropped to a small patch the detector mistook for paper"
+            ),
+            fixedAr = listOf(
+                "الصور التي لا تحتوي على مستند، مثل مكتب فارغ، لم تعد تُقص على جزء صغير ظنّه الكاشف ورقة"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.8.5",
             date = "2026-12-11",
             summaryEn = "Auto-clean double-checks its own crops and fixes more pages cropped to the wrong area, uses less memory, and saves turned pages faster.",

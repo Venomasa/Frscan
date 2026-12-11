@@ -4,6 +4,7 @@ import com.frscan.app.engine.AutoDocumentDetector
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.PageSegmenter
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,6 +61,37 @@ class SelfCheckTest {
         val inner = NormalizedQuad(0.40f, 0.35f, 0.62f, 0.38f, 0.60f, 0.62f, 0.38f, 0.60f)
         assertTrue(AutoDocumentDetector.maskAgreement(mask, right) > 0.97f)
         assertTrue(AutoDocumentDetector.maskAgreement(mask, inner) < 0.3f)
+    }
+
+    @Test
+    fun maskAgreement_boundedScanEqualsTheFullScan() {
+        val rnd = Random(5)
+        repeat(60) {
+            val mask = FloatArray(n * n) { rnd.nextFloat() }
+            val c = List(4) { rnd.nextFloat() * 1.2f - 0.1f }
+            val q = NormalizedQuad(
+                c[0] * 0.5f, c[1] * 0.5f, 0.5f + c[2] * 0.5f, c[3] * 0.5f,
+                0.5f + c[0] * 0.5f, 0.5f + c[1] * 0.5f, c[2] * 0.5f, 0.5f + c[3] * 0.5f
+            )
+            val xs = floatArrayOf(q.topLeftX, q.topRightX, q.bottomRightX, q.bottomLeftX)
+            val ys = floatArrayOf(q.topLeftY, q.topRightY, q.bottomRightY, q.bottomLeftY)
+            var inter = 0
+            var union = 0
+            for (i in 0 until n * n) {
+                val px = (i % n + 0.5f) / n
+                val py = (i / n + 0.5f) / n
+                var inside = false
+                var j = 3
+                for (k in 0 until 4) {
+                    if ((ys[k] > py) != (ys[j] > py) && px < (xs[j] - xs[k]) * (py - ys[k]) / (ys[j] - ys[k]) + xs[k]) inside = !inside
+                    j = k
+                }
+                val m = mask[i] > 0.5f
+                if (m && inside) inter++
+                if (m || inside) union++
+            }
+            assertEquals(inter.toFloat() / union, AutoDocumentDetector.maskAgreement(mask, q), 0f)
+        }
     }
 
     @Test

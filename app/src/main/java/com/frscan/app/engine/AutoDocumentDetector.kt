@@ -110,6 +110,7 @@ object AutoDocumentDetector {
     private const val SELF_CHECK_TRUST = 0.95f
     private const val SELF_CHECK_GAIN = 0.02f
     private const val SELF_CHECK_HULL_MAX_AREA = 0.9f
+    private const val SELF_CHECK_HULL_MIN_AGREE = 0.9f
 
     /** How far (share of the long side) a mask edge may be snapped onto the photo's real edge. */
     private const val SNAP_RADIUS = 0.012f
@@ -168,8 +169,9 @@ object AutoDocumentDetector {
         profiles += EdgeProfile(scene, 90, 0f, frame = true)
         profiles += EdgeProfile(scene, 90, (scene.h - 1).toFloat(), frame = true)
         val raw = searchQuads(scene, profiles, limit * 4)
-        val result = finishQuads(scene, raw, limit)
-        return if (scene.mask != null && selfCheckTrust > 0f) selfCheck(scene, scene.mask, raw, result, limit) else result
+        val snapped = HashMap<FloatArray, NormalizedQuad?>()
+        val result = finishQuads(scene, raw, limit, snapped)
+        return if (scene.mask != null && selfCheckTrust > 0f) selfCheck(scene, scene.mask, raw, snapped, result, limit) else result
     }
 
     /**
@@ -190,22 +192,32 @@ object AutoDocumentDetector {
     internal var selfCheckHullMaxArea = SELF_CHECK_HULL_MAX_AREA
 
     /**
+     * Agreement a mask-outline quad needs on its own when the line search found no sheet at all,
+     * so a stray blob in a photo without paper is never cropped to.
+     */
+    @Volatile
+    internal var selfCheckHullMinAgree = SELF_CHECK_HULL_MIN_AGREE
+
+    /**
      * When the best quad disagrees with the network's mask, tries the other line candidates and a
      * quad traced from the mask's outline (both snapped onto the photo's edges like any crop) and
      * keeps whichever agrees with the mask clearly better.
      */
     private fun selfCheck(
-        s: Scene, mask: FloatArray, raw: List<Pair<Float, FloatArray>>, result: List<Candidate>, limit: Int
+        s: Scene, mask: FloatArray, raw: List<Pair<Float, FloatArray>>, snapped: Map<FloatArray, NormalizedQuad?>,
+        result: List<Candidate>, limit: Int
     ): List<Candidate> {
+        val on = mask.count { it > 0.5f }
         val top = result.firstOrNull()
-        val topAgree = top?.let { maskAgreement(mask, it.quad) } ?: 0f
+        val topAgree = top?.let { maskAgreement(mask, it.quad, on) } ?: 0f
         if (topAgree >= selfCheckTrust) return result
         var best = top
         var bestAgree = topAgree + selfCheckGain
         for ((score, c) in raw) {
-            val quad = toQuad(if (s.lum != null) refine(s, s.lum, c) else c, s.w, s.h) ?: continue
+            // Quads already snapped for the first result are not snapped again
+            val quad = (if (c in snapped) snapped[c] else toQuad(if (s.lum != null) refine(s, s.lum, c) else c, s.w, s.h)) ?: continue
             if (top != null && quad == top.quad) continue
-            val a = maskAgreement(mask, quad)
+            val a = maskAgreement(mask, quad, on)
             if (a > bestAgree) {
                 best = Candidate(quad, score, c[8].toInt())
                 bestAgree = a
@@ -216,8 +228,8 @@ object AutoDocumentDetector {
             val c = FloatArray(9) { if (it < 8) outline[it] * (if (it % 2 == 0) s.w - 1 else s.h - 1) else 0f }
             val quad = toQuad(if (s.lum != null) refine(s, s.lum, c) else c, s.w, s.h)
             if (quad != null && (top != null || quadArea(quad) <= selfCheckHullMaxArea)) {
-                val a = maskAgreement(mask, quad)
-                if (a > bestAgree) {
+                val a = maskAgreement(mask, quad, on)
+                if (a > bestAgree && (top != null || a >= selfCheckHullMinAgree)) {
                     best = Candidate(quad, top?.score ?: 0f, 0)
                     bestAgree = a
                 }
@@ -235,16 +247,23 @@ object AutoDocumentDetector {
         return abs(a2) * 0.5f
     }
 
-    /** IoU between [quad] and the mask cells the network calls sheet (probability above one half). */
-    internal fun maskAgreement(mask: FloatArray, quad: NormalizedQuad): Float {
+    /**
+     * IoU between [quad] and the mask cells the network calls sheet (probability above one half);
+     * [on] is how many such cells there are. Only cells within the quad's bounds are visited.
+     */
+    internal fun maskAgreement(mask: FloatArray, quad: NormalizedQuad, on: Int = mask.count { it > 0.5f }): Float {
         val n = PageSegmenter.OUTPUT
         val xs = floatArrayOf(quad.topLeftX, quad.topRightX, quad.bottomRightX, quad.bottomLeftX)
         val ys = floatArrayOf(quad.topLeftY, quad.topRightY, quad.bottomRightY, quad.bottomLeftY)
+        val x0 = max(0, (xs.min() * n - 1f).toInt())
+        val x1 = min(n - 1, (xs.max() * n + 1f).toInt())
+        val y0 = max(0, (ys.min() * n - 1f).toInt())
+        val y1 = min(n - 1, (ys.max() * n + 1f).toInt())
         var inter = 0
-        var union = 0
-        for (y in 0 until n) {
+        var insideOnly = 0
+        for (y in y0..y1) {
             val py = (y + 0.5f) / n
-            for (x in 0 until n) {
+            for (x in x0..x1) {
                 val px = (x + 0.5f) / n
                 var inside = false
                 var j = 3
@@ -252,11 +271,12 @@ object AutoDocumentDetector {
                     if ((ys[i] > py) != (ys[j] > py) && px < (xs[j] - xs[i]) * (py - ys[i]) / (ys[j] - ys[i]) + xs[i]) inside = !inside
                     j = i
                 }
-                val m = mask[y * n + x] > 0.5f
-                if (m && inside) inter++
-                if (m || inside) union++
+                if (inside) {
+                    if (mask[y * n + x] > 0.5f) inter++ else insideOnly++
+                }
             }
         }
+        val union = on + insideOnly
         return if (union == 0) 0f else inter.toFloat() / union
     }
 
@@ -737,12 +757,16 @@ object AutoDocumentDetector {
     }
 
     /** Snaps the best [kept] quads onto the photo's edges; the first [limit] valid ones. */
-    private fun finishQuads(s: Scene, kept: List<Pair<Float, FloatArray>>, limit: Int): List<Candidate> {
+    private fun finishQuads(
+        s: Scene, kept: List<Pair<Float, FloatArray>>, limit: Int, snapped: MutableMap<FloatArray, NormalizedQuad?>? = null
+    ): List<Candidate> {
         val w = s.w
         val h = s.h
         val result = ArrayList<Candidate>(limit)
         for ((score, c) in kept) {
-            val quad = toQuad(if (s.lum != null) refine(s, s.lum, c) else c, w, h) ?: continue
+            val quad = toQuad(if (s.lum != null) refine(s, s.lum, c) else c, w, h)
+            snapped?.put(c, quad)
+            if (quad == null) continue
             result += Candidate(quad, score, c[8].toInt())
             if (result.size >= limit) break
         }
