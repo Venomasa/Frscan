@@ -26,6 +26,18 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.8.7",
+            date = "2026-12-11",
+            summaryEn = "Book split now places its divider on the fold between the two pages for you.",
+            summaryAr = "تقسيم الكتاب صار يضع الخط الفاصل على طيّة الكتاب بين الصفحتين تلقائياً.",
+            improvedEn = listOf(
+                "Book split finds the fold of an open book in the photo and starts the divider there instead of the middle, so most spreads split right without dragging; you can still drag it, and Reset returns it to the fold"
+            ),
+            improvedAr = listOf(
+                "تقسيم الكتاب يجد طيّة الكتاب المفتوح في الصورة ويبدأ الخط الفاصل عندها بدل المنتصف، فتنقسم أغلب الصفحات المزدوجة صحيحة دون سحب، ويمكنك سحبه كالعادة، وزر الإعادة يرجعه إلى الطيّة"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.8.6",
             date = "2026-12-11",
             summaryEn = "Photos with no paper in them are no longer cropped by mistake, and the crop check is quicker.",

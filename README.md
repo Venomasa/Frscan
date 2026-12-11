@@ -6,7 +6,7 @@
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
     <img src="https://img.shields.io/badge/Download-APK%2011.71%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.8.6-0F172A?style=flat-square" alt="Version 1.8.6" />
+  <img src="https://img.shields.io/badge/Version-1.8.7-0F172A?style=flat-square" alt="Version 1.8.7" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -64,7 +64,7 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/book-split.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Book Spread Split (RTL / LTR)</strong></td>
-    <td>Split a two-page book photo along a draggable divider into two separate pages ordered right-to-left (Arabic) or left-to-right (English).</td>
+    <td>Split a two-page book photo into two separate pages: the divider starts on the detected page fold and can be dragged, with pages ordered right-to-left (Arabic) or left-to-right (English).</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/merge.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Merge, Split &amp; Selective Export</strong></td>

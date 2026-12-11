@@ -34,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.frscan.app.R
+import com.frscan.app.engine.FoldFinder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 
 @Composable
@@ -71,6 +75,18 @@ fun BookSplitDialog(
     val defaultRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var rtlOrder by remember { mutableStateOf(defaultRtl) }
     var splitRatio by remember { mutableFloatStateOf(0.5f) }
+    // The line starts on the fold found in the page (middle until then); a drag keeps the user's choice
+    var suggestedRatio by remember { mutableFloatStateOf(0.5f) }
+    var userMoved by remember { mutableStateOf(false) }
+
+    LaunchedEffect(previewBitmap) {
+        val bitmap = previewBitmap ?: return@LaunchedEffect
+        val found = withContext(Dispatchers.Default) {
+            runCatching { if (bitmap.isRecycled) null else FoldFinder.suggestSplit(bitmap) }.getOrNull()
+        } ?: return@LaunchedEffect
+        suggestedRatio = found
+        if (!userMoved) splitRatio = found
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -101,7 +117,7 @@ fun BookSplitDialog(
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White
                     )
-                    IconButton(onClick = { splitRatio = 0.5f }) {
+                    IconButton(onClick = { splitRatio = suggestedRatio }) {
                         Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.reset), tint = Color.White)
                     }
                 }
@@ -202,6 +218,7 @@ fun BookSplitDialog(
                                     .pointerInput(dispW) {
                                         detectDragGestures { change, dragAmount ->
                                             change.consume()
+                                            userMoved = true
                                             splitRatio = (splitRatio + dragAmount.x / dispW)
                                                 .coerceIn(0.2f, 0.8f)
                                         }
