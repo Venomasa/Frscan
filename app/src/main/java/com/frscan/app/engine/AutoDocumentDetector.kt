@@ -106,6 +106,11 @@ object AutoDocumentDetector {
     /** Share of the frame the learned mask must mark as sheet before any edge is searched. */
     private const val MIN_MASK_SHARE = 0.08f
 
+    /** Self-check defaults (see [selfCheckTrust]); chosen on half of the held-out photos. */
+    private const val SELF_CHECK_TRUST = 0.95f
+    private const val SELF_CHECK_GAIN = 0.02f
+    private const val SELF_CHECK_HULL_MAX_AREA = 0.9f
+
     /** How far (share of the long side) a mask edge may be snapped onto the photo's real edge. */
     private const val SNAP_RADIUS = 0.012f
 
@@ -162,7 +167,172 @@ object AutoDocumentDetector {
         profiles += EdgeProfile(scene, 0, (scene.w - 1).toFloat(), frame = true)
         profiles += EdgeProfile(scene, 90, 0f, frame = true)
         profiles += EdgeProfile(scene, 90, (scene.h - 1).toFloat(), frame = true)
-        return searchQuads(scene, profiles, limit)
+        val raw = searchQuads(scene, profiles, limit * 4)
+        val result = finishQuads(scene, raw, limit)
+        return if (scene.mask != null && selfCheckTrust > 0f) selfCheck(scene, scene.mask, raw, result, limit) else result
+    }
+
+    /**
+     * Crop/mask agreement below which the crop is re-examined (0 turns the self-check off). The
+     * line search and the network are independent views of the sheet; when the chosen quad covers
+     * a clearly different area than the network's own mask, the crop is usually wrong (held-out
+     * study: AUROC about 0.87 for a crop off by over 10 percent).
+     */
+    @Volatile
+    internal var selfCheckTrust = SELF_CHECK_TRUST
+
+    /** How much better another candidate must agree with the mask to replace the first. */
+    @Volatile
+    internal var selfCheckGain = SELF_CHECK_GAIN
+
+    /** Largest share of the frame a mask-outline quad may take when no sheet edge was found. */
+    @Volatile
+    internal var selfCheckHullMaxArea = SELF_CHECK_HULL_MAX_AREA
+
+    /**
+     * When the best quad disagrees with the network's mask, tries the other line candidates and a
+     * quad traced from the mask's outline (both snapped onto the photo's edges like any crop) and
+     * keeps whichever agrees with the mask clearly better.
+     */
+    private fun selfCheck(
+        s: Scene, mask: FloatArray, raw: List<Pair<Float, FloatArray>>, result: List<Candidate>, limit: Int
+    ): List<Candidate> {
+        val top = result.firstOrNull()
+        val topAgree = top?.let { maskAgreement(mask, it.quad) } ?: 0f
+        if (topAgree >= selfCheckTrust) return result
+        var best = top
+        var bestAgree = topAgree + selfCheckGain
+        for ((score, c) in raw) {
+            val quad = toQuad(if (s.lum != null) refine(s, s.lum, c) else c, s.w, s.h) ?: continue
+            if (top != null && quad == top.quad) continue
+            val a = maskAgreement(mask, quad)
+            if (a > bestAgree) {
+                best = Candidate(quad, score, c[8].toInt())
+                bestAgree = a
+            }
+        }
+        val outline = maskOutline(mask, PageSegmenter.OUTPUT)
+        if (outline != null) {
+            val c = FloatArray(9) { if (it < 8) outline[it] * (if (it % 2 == 0) s.w - 1 else s.h - 1) else 0f }
+            val quad = toQuad(if (s.lum != null) refine(s, s.lum, c) else c, s.w, s.h)
+            if (quad != null && (top != null || quadArea(quad) <= selfCheckHullMaxArea)) {
+                val a = maskAgreement(mask, quad)
+                if (a > bestAgree) {
+                    best = Candidate(quad, top?.score ?: 0f, 0)
+                    bestAgree = a
+                }
+            }
+        }
+        if (best == null || best === top) return result
+        return (listOf(best) + result.filter { it !== top }).take(limit)
+    }
+
+    private fun quadArea(q: NormalizedQuad): Float {
+        val xs = floatArrayOf(q.topLeftX, q.topRightX, q.bottomRightX, q.bottomLeftX)
+        val ys = floatArrayOf(q.topLeftY, q.topRightY, q.bottomRightY, q.bottomLeftY)
+        var a2 = 0f
+        for (k in 0 until 4) a2 += xs[k] * ys[(k + 1) % 4] - xs[(k + 1) % 4] * ys[k]
+        return abs(a2) * 0.5f
+    }
+
+    /** IoU between [quad] and the mask cells the network calls sheet (probability above one half). */
+    internal fun maskAgreement(mask: FloatArray, quad: NormalizedQuad): Float {
+        val n = PageSegmenter.OUTPUT
+        val xs = floatArrayOf(quad.topLeftX, quad.topRightX, quad.bottomRightX, quad.bottomLeftX)
+        val ys = floatArrayOf(quad.topLeftY, quad.topRightY, quad.bottomRightY, quad.bottomLeftY)
+        var inter = 0
+        var union = 0
+        for (y in 0 until n) {
+            val py = (y + 0.5f) / n
+            for (x in 0 until n) {
+                val px = (x + 0.5f) / n
+                var inside = false
+                var j = 3
+                for (i in 0 until 4) {
+                    if ((ys[i] > py) != (ys[j] > py) && px < (xs[j] - xs[i]) * (py - ys[i]) / (ys[j] - ys[i]) + xs[i]) inside = !inside
+                    j = i
+                }
+                val m = mask[y * n + x] > 0.5f
+                if (m && inside) inter++
+                if (m || inside) union++
+            }
+        }
+        return if (union == 0) 0f else inter.toFloat() / union
+    }
+
+    /**
+     * Four corners (normalised x, y pairs in hull order) outlining the largest connected sheet
+     * area of the [n] x [n] mask: its convex hull, with the vertex that loses least area dropped
+     * until four remain. Null when that area is under [MIN_MASK_SHARE] of the mask.
+     */
+    internal fun maskOutline(mask: FloatArray, n: Int): FloatArray? {
+        val label = IntArray(n * n)
+        val stack = IntArray(n * n)
+        var best = 0
+        var bestSize = 0
+        var next = 0
+        for (i in 0 until n * n) {
+            if (mask[i] <= 0.5f || label[i] != 0) continue
+            next++
+            var sp = 0
+            var size = 0
+            stack[sp++] = i
+            label[i] = next
+            while (sp > 0) {
+                val c = stack[--sp]
+                size++
+                val x = c % n
+                val y = c / n
+                if (x > 0 && mask[c - 1] > 0.5f && label[c - 1] == 0) { label[c - 1] = next; stack[sp++] = c - 1 }
+                if (x < n - 1 && mask[c + 1] > 0.5f && label[c + 1] == 0) { label[c + 1] = next; stack[sp++] = c + 1 }
+                if (y > 0 && mask[c - n] > 0.5f && label[c - n] == 0) { label[c - n] = next; stack[sp++] = c - n }
+                if (y < n - 1 && mask[c + n] > 0.5f && label[c + n] == 0) { label[c + n] = next; stack[sp++] = c + n }
+            }
+            if (size > bestSize) {
+                bestSize = size
+                best = next
+            }
+        }
+        if (bestSize < MIN_MASK_SHARE * n * n) return null
+        // Outer cell corners of each row's first and last sheet cell
+        val px = ArrayList<Float>(4 * n)
+        val py = ArrayList<Float>(4 * n)
+        for (y in 0 until n) {
+            var lo = -1
+            var hi = -1
+            for (x in 0 until n) if (label[y * n + x] == best) { if (lo < 0) lo = x; hi = x }
+            if (lo < 0) continue
+            for ((cx, cy) in arrayOf(lo to y, lo to y + 1, hi + 1 to y, hi + 1 to y + 1)) {
+                px += cx.toFloat() / n
+                py += cy.toFloat() / n
+            }
+        }
+        // Monotone-chain convex hull
+        val order = px.indices.sortedWith(compareBy({ px[it] }, { py[it] }))
+        fun cross(o: Int, a: Int, b: Int) = (px[a] - px[o]) * (py[b] - py[o]) - (py[a] - py[o]) * (px[b] - px[o])
+        val hull = ArrayList<Int>()
+        for (pass in 0..1) {
+            val start = hull.size
+            for (p in if (pass == 0) order else order.asReversed()) {
+                while (hull.size >= start + 2 && cross(hull[hull.size - 2], hull[hull.size - 1], p) <= 0f) hull.removeAt(hull.size - 1)
+                hull += p
+            }
+            hull.removeAt(hull.size - 1)
+        }
+        while (hull.size > 4) {
+            var drop = 0
+            var least = Float.MAX_VALUE
+            for (i in hull.indices) {
+                val loss = abs(cross(hull[(i - 1 + hull.size) % hull.size], hull[i], hull[(i + 1) % hull.size]))
+                if (loss < least) {
+                    least = loss
+                    drop = i
+                }
+            }
+            hull.removeAt(drop)
+        }
+        if (hull.size < 4) return null
+        return FloatArray(8) { if (it % 2 == 0) px[hull[it / 2]] else py[hull[it / 2]] }
     }
 
     /** Downsampled, white-balanced paperness map of a photo. */
@@ -180,7 +350,9 @@ object AutoDocumentDetector {
         /** Paperness step (inside minus outside) a sample needs to support a sheet edge. */
         val edgeStep: Float = EDGE_STEP,
         /** Whether an edge with paper resuming further out counts as neutral (colour map only). */
-        val blockedIsNeutral: Boolean = true
+        val blockedIsNeutral: Boolean = true,
+        /** The network's sheet probabilities ([PageSegmenter.OUTPUT] squared), for the self-check. */
+        val mask: FloatArray? = null
     ) {
         fun inFrame(x: Float, y: Float) = x >= 0f && y >= 0f && x <= w - 1f && y <= h - 1f
 
@@ -315,7 +487,7 @@ object AutoDocumentDetector {
         val lum = FloatArray(w * h) { luma(small[it]).toFloat() }
         return Scene(
             w, h, paper, 127.5f, max(4f, max(w, h) * 0.018f), lum,
-            edgeStep = MASK_EDGE_STEP, blockedIsNeutral = false
+            edgeStep = MASK_EDGE_STEP, blockedIsNeutral = false, mask = prob
         )
     }
 
@@ -495,7 +667,8 @@ object AutoDocumentDetector {
         return min(d, 180 - d)
     }
 
-    private fun searchQuads(s: Scene, profiles: List<EdgeProfile>, limit: Int): List<Candidate> {
+    /** Best quads (score, corners + support) before snapping, at most [cap]. */
+    private fun searchQuads(s: Scene, profiles: List<EdgeProfile>, cap: Int): List<Pair<Float, FloatArray>> {
         val w = s.w
         val h = s.h
         val n = profiles.size
@@ -556,11 +729,17 @@ object AutoDocumentDetector {
                 insertTop(
                     kept, score,
                     floatArrayOf(xs[0], ys[0], xs[1], ys[1], xs[2], ys[2], xs[3], ys[3], support.toFloat()),
-                    limit * 4
+                    cap
                 )
             }
         }
+        return kept
+    }
 
+    /** Snaps the best [kept] quads onto the photo's edges; the first [limit] valid ones. */
+    private fun finishQuads(s: Scene, kept: List<Pair<Float, FloatArray>>, limit: Int): List<Candidate> {
+        val w = s.w
+        val h = s.h
         val result = ArrayList<Candidate>(limit)
         for ((score, c) in kept) {
             val quad = toQuad(if (s.lum != null) refine(s, s.lum, c) else c, w, h) ?: continue

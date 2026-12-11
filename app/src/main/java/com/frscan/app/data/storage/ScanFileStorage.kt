@@ -358,6 +358,12 @@ class ScanFileStorage(private val context: Context) {
             } else {
                 val processed = if (rotation == 0 && enhanced != null) {
                     enhanced
+                } else if (enhanced != null) {
+                    // Quarter turns only move pixels: turn the finished page instead of enhancing again
+                    ImageFilterEngine.rotateBitmap(enhanced, rotation).also {
+                        owned += it
+                        enhanced.recycle()
+                    }
                 } else {
                     ImageFilterEngine.processBitmap(base, targetFilter, rotation).also { owned += it }
                 }

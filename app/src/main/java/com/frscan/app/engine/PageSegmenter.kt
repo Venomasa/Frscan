@@ -24,30 +24,47 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
 
     private class Conv(val cout: Int, val cinPerGroup: Int, val k: Int, val w: FloatArray, val b: FloatArray)
 
-    private class FMap(val c: Int, val h: Int, val w: Int, val v: FloatArray)
+    private class FMap(val c: Int, val h: Int, val w: Int, val v: FloatArray) {
+        /** Length in use; [v] may be longer when it was reused. */
+        val size get() = c * h * w
+    }
 
     private var next = 0
     private fun take(): Conv = convs[next++]
 
     /**
-     * Free feature-map arrays by exact size. Every layer overwrites its whole output, so a reused
-     * array needs no clearing. Held softly: the platform may drop it when memory runs low.
+     * Free feature-map arrays, handed out best fit (the smallest free array at least as long as
+     * asked for), so the pool settles near the network's peak live set instead of one array per
+     * distinct size. Maps carry their own length ([FMap.size]); a reused array may be longer and
+     * its tail is never read. Every layer overwrites its whole output, so reuse needs no clearing.
+     * Held only softly between photos: [buffers] is set for one run and cleared after it.
      */
     private class Buffers {
-        private val free = HashMap<Int, ArrayDeque<FloatArray>>()
-        fun obtain(size: Int): FloatArray = free[size]?.removeLastOrNull() ?: FloatArray(size)
+        private val free = java.util.TreeMap<Int, ArrayDeque<FloatArray>>()
+        fun obtain(size: Int): FloatArray {
+            val e = free.ceilingEntry(size) ?: return FloatArray(size)
+            val v = e.value.removeLast()
+            if (e.value.isEmpty()) free.remove(e.key)
+            return v
+        }
         fun recycle(v: FloatArray) {
             free.getOrPut(v.size) { ArrayDeque() }.addLast(v)
         }
+        /** Floats held by the pool (research and tests). */
+        fun pooledFloats(): Long = free.entries.sumOf { (size, q) -> size.toLong() * q.size }
     }
 
     private var buffersRef = SoftReference<Buffers>(null)
-    private var buffers = Buffers()
+    private var buffers: Buffers? = null
 
-    private fun alloc(size: Int) = buffers.obtain(size)
+    private fun alloc(size: Int) = buffers!!.obtain(size)
     private fun release(vararg maps: FMap) {
-        for (m in maps) buffers.recycle(m.v)
+        val b = buffers!!
+        for (m in maps) b.recycle(m.v)
     }
+
+    /** Floats kept for reuse between photos, 0 once the platform dropped them (tests). */
+    internal fun pooledFloats(): Long = buffersRef.get()?.pooledFloats() ?: 0L
 
     /** Sheet probability (0..1) per cell, row-major [OUTPUT] x [OUTPUT]. [pixels] is ARGB. */
     @Synchronized
@@ -60,6 +77,14 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
     private fun run(small: IntArray): FloatArray {
         next = 0
         buffers = buffersRef.get() ?: Buffers().also { buffersRef = SoftReference(it) }
+        try {
+            return runNet(small)
+        } finally {
+            buffers = null
+        }
+    }
+
+    private fun runNet(small: IntArray): FloatArray {
         val input = input(small)
         val stem = full3x3(input, take(), stride = 2, relu = true)
         release(input)
@@ -83,7 +108,7 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
         val logits = full3x3(u0, take(), stride = 1, relu = false)
         release(u0)
         check(next == convs.size)
-        val prob = FloatArray(logits.v.size) { 1f / (1f + kotlin.math.exp(-logits.v[it])) }
+        val prob = FloatArray(logits.size) { 1f / (1f + kotlin.math.exp(-logits.v[it])) }
         release(logits)
         return prob
     }
@@ -116,7 +141,7 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
         val y = pointwise(filtered, take(), relu = false)
         release(filtered)
         if (stride == 1 && y.c == x.c) {
-            for (i in y.v.indices) y.v[i] += x.v[i]
+            for (i in 0 until y.size) y.v[i] += x.v[i]
         }
         return y
     }
@@ -177,7 +202,7 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
                 }
             }
         }
-        System.arraycopy(skip.v, 0, v, x.c * oh * ow, skip.v.size)
+        System.arraycopy(skip.v, 0, v, x.c * oh * ow, skip.size)
         val joined = FMap(x.c + skip.c, oh, ow, v)
         val mixed = pointwise(joined, take(), relu = true)
         release(joined)

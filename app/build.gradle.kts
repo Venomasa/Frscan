@@ -15,8 +15,8 @@ android {
         applicationId = "com.frscan.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.8.4"
+        versionCode = 20
+        versionName = "1.8.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

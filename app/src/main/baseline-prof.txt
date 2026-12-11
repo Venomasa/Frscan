@@ -1,7 +1,7 @@
 Lcom/frscan/app/engine/**;
-HSPLcom/frscan/app/engine/**;->**(**)**
+HPLcom/frscan/app/engine/**;->**(**)**
 Lcom/frscan/app/data/storage/**;
-HSPLcom/frscan/app/data/storage/**;->**(**)**
+HPLcom/frscan/app/data/storage/**;->**(**)**
 Lcom/frscan/app/data/repository/**;
 HSPLcom/frscan/app/data/repository/**;->**(**)**
 Lcom/frscan/app/data/db/**;

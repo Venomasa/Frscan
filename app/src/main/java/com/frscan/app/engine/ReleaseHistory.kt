@@ -26,6 +26,22 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.8.5",
+            date = "2026-12-11",
+            summaryEn = "Auto-clean double-checks its own crops and fixes more pages cropped to the wrong area, uses less memory, and saves turned pages faster.",
+            summaryAr = "التنظيف التلقائي يراجع القص بنفسه ويصلح صفحات أكثر قُصّت على المنطقة الخطأ، ويستهلك ذاكرة أقل، ويحفظ الصفحات المُدارة أسرع.",
+            improvedEn = listOf(
+                "Auto-clean now checks every crop against the area it recognised as paper, and when the two disagree it looks for a better fit, so about one in ten badly cropped pages is now cropped right",
+                "The page detector holds less than half the memory it kept between photos, about 6 MB instead of 13 MB",
+                "Pages that Auto-clean turns the right way up are saved faster, because the finished page is turned instead of being cleaned a second time"
+            ),
+            improvedAr = listOf(
+                "التنظيف التلقائي يقارن كل قص بالمنطقة التي تعرّف عليها كورق، وإذا اختلفا يبحث عن تطابق أفضل، فصارت نحو صفحة من كل عشر صفحات كانت تُقص بشكل سيئ تُقص الآن صحيحة",
+                "كاشف الصفحات يحتفظ بأقل من نصف الذاكرة التي كان يحجزها بين الصور، نحو 6 ميجابايت بدل 13",
+                "الصفحات التي يديرها التنظيف التلقائي للاتجاه الصحيح تُحفظ أسرع، لأن الصفحة الجاهزة تُدار بدل تنظيفها مرة ثانية"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.8.4",
             date = "2026-12-11",
             summaryEn = "Faster auto-clean imports that use less memory, smaller page files, and full speed from the first import after installing or updating.",
