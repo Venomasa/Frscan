@@ -11,6 +11,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
+import com.frscan.app.engine.DocumentNamer
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -84,7 +92,9 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
@@ -108,7 +118,7 @@ import java.util.Date
 import java.util.Locale
 
 /** Which choice dialog is open (one at a time). */
-private enum class SettingsDialog { LANGUAGE, THEME, SCANNER_MODE, IMPORT_MODE, PAGE_SIZE, LICENSES, REMOVE_ORIGINALS }
+private enum class SettingsDialog { LANGUAGE, THEME, SCANNER_MODE, IMPORT_MODE, PAGE_SIZE, LICENSES, REMOVE_ORIGINALS, NAME_TEMPLATE, SAVE_FOLDER, AUTO_BACKUP }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,6 +150,30 @@ fun SettingsScreen(
     val restoreLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) viewModel.restore(uri, ::showMessage) }
+    // Days of automatic backup to switch on once a folder has been picked for it
+    var pendingAutoBackupDays by remember { mutableStateOf<Int?>(null) }
+    val folderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        val days = pendingAutoBackupDays
+        pendingAutoBackupDays = null
+        if (uri != null) {
+            viewModel.chooseSaveFolder(uri) { ok ->
+                if (!ok) {
+                    scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.save_folder_unavailable)) }
+                } else if (days != null) {
+                    viewModel.setAutoBackupDays(days)
+                }
+            }
+        }
+    }
+    fun pickFolder(thenAutoBackupDays: Int? = null) {
+        pendingAutoBackupDays = thenAutoBackupDays
+        runCatching { folderLauncher.launch(null) }.onFailure {
+            pendingAutoBackupDays = null
+            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.no_file_picker)) }
+        }
+    }
 
     fun selectLanguage(target: AppLanguage) {
         if (target == prefs.language) return
@@ -219,6 +253,13 @@ fun SettingsScreen(
         PdfPageSize.A4 to stringResource(R.string.size_a4),
         PdfPageSize.AUTO to stringResource(R.string.size_auto)
     )
+    val autoBackupOptions = listOf(
+        0 to stringResource(R.string.auto_backup_off),
+        1 to stringResource(R.string.auto_backup_daily),
+        7 to stringResource(R.string.auto_backup_weekly),
+        30 to stringResource(R.string.auto_backup_monthly)
+    )
+    val defaultNameExample = stringResource(R.string.default_scan_title, "")
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -299,6 +340,22 @@ fun SettingsScreen(
                     value = pageSizeOptions.labelOf(prefs.defaultPageSize),
                     onClick = { openDialog = SettingsDialog.PAGE_SIZE }
                 )
+                RowDivider()
+                SettingsRow(
+                    icon = Icons.Default.DriveFileRenameOutline,
+                    title = stringResource(R.string.name_template_title),
+                    subtitle = prefs.nameTemplate.ifEmpty { stringResource(R.string.name_template_default) },
+                    onClick = { openDialog = SettingsDialog.NAME_TEMPLATE }
+                )
+                RowDivider()
+                SettingsRow(
+                    icon = Icons.Default.FolderOpen,
+                    title = stringResource(R.string.save_folder_title),
+                    subtitle = prefs.saveFolderName.ifEmpty { stringResource(R.string.save_folder_downloads) },
+                    onClick = {
+                        if (prefs.saveFolderUri.isEmpty()) pickFolder() else openDialog = SettingsDialog.SAVE_FOLDER
+                    }
+                )
             }
 
             SettingsGroup(title = stringResource(R.string.privacy_section)) {
@@ -326,6 +383,26 @@ fun SettingsScreen(
                         val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
                         runCatching { backupLauncher.launch("Frscan-backup-$stamp.zip") }
                     }
+                )
+                RowDivider()
+                SettingsRow(
+                    icon = Icons.Default.Schedule,
+                    title = stringResource(R.string.auto_backup_title),
+                    subtitle = if (prefs.autoBackupDays > 0 && prefs.autoBackupFailedMs > prefs.lastAutoBackupMs) {
+                        stringResource(R.string.auto_backup_failed_status)
+                    } else if (prefs.autoBackupDays > 0 && prefs.saveFolderName.isNotEmpty()) {
+                        val last = if (prefs.lastAutoBackupMs > 0) {
+                            java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+                                .format(Date(prefs.lastAutoBackupMs))
+                        } else {
+                            stringResource(R.string.auto_backup_never)
+                        }
+                        stringResource(R.string.auto_backup_status, prefs.saveFolderName, last)
+                    } else {
+                        stringResource(R.string.auto_backup_desc)
+                    },
+                    value = autoBackupOptions.labelOf(if (prefs.saveFolderUri.isEmpty()) 0 else prefs.autoBackupDays),
+                    onClick = { openDialog = SettingsDialog.AUTO_BACKUP }
                 )
                 RowDivider()
                 SettingsRow(
@@ -500,6 +577,54 @@ fun SettingsScreen(
             onDismiss = { openDialog = null }
         )
         SettingsDialog.LICENSES -> OpenSourceLicensesDialog(onDismiss = { openDialog = null })
+        SettingsDialog.NAME_TEMPLATE -> NameTemplateDialog(
+            initial = prefs.nameTemplate,
+            defaultExample = defaultNameExample,
+            onSave = {
+                viewModel.setNameTemplate(it)
+                openDialog = null
+            },
+            onDismiss = { openDialog = null }
+        )
+        SettingsDialog.SAVE_FOLDER -> AlertDialog(
+            onDismissRequest = { openDialog = null },
+            icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+            title = { Text(stringResource(R.string.save_folder_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (viewModel.saveFolderReachable()) R.string.save_folder_current else R.string.save_folder_lost,
+                        prefs.saveFolderName
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    openDialog = null
+                    pickFolder(prefs.autoBackupDays.takeIf { it > 0 })
+                }) { Text(stringResource(R.string.save_folder_change)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    openDialog = null
+                    viewModel.clearSaveFolder()
+                }) { Text(stringResource(R.string.save_folder_use_downloads)) }
+            }
+        )
+        SettingsDialog.AUTO_BACKUP -> AutoBackupDialog(
+            options = autoBackupOptions,
+            selected = if (prefs.saveFolderUri.isEmpty()) 0 else prefs.autoBackupDays,
+            folderName = prefs.saveFolderName.takeIf { prefs.saveFolderUri.isNotEmpty() },
+            onSelect = { days ->
+                openDialog = null
+                if (days > 0 && !viewModel.saveFolderReachable()) pickFolder(days) else viewModel.setAutoBackupDays(days)
+            },
+            onBackupNow = {
+                openDialog = null
+                if (viewModel.saveFolderReachable()) viewModel.backupToFolderNow(::showMessage) else pickFolder()
+            },
+            onDismiss = { openDialog = null }
+        )
         SettingsDialog.REMOVE_ORIGINALS -> AlertDialog(
             onDismissRequest = { openDialog = null },
             icon = { Icon(Icons.Default.HideImage, contentDescription = null) },
@@ -755,6 +880,115 @@ private fun LinkRow(icon: ImageVector, title: String, onClick: () -> Unit) {
             )
         },
         onClick = onClick
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NameTemplateDialog(
+    initial: String,
+    defaultExample: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var field by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
+    val template = field.text
+    val now = remember { System.currentTimeMillis() }
+    val preview = DocumentNamer.format(template, now, 12) ?: "$defaultExample..."
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+        title = { Text(stringResource(R.string.name_template_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    stringResource(R.string.name_template_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = field,
+                    onValueChange = { if (it.text.length <= DocumentNamer.MAX_LENGTH) field = it },
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.name_template_hint)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DocumentNamer.TOKENS.forEach { token ->
+                        SuggestionChip(
+                            // The code goes where the cursor is, spaced from the text around it
+                            onClick = {
+                                DocumentNamer.insertToken(template, field.selection.min, field.selection.max, token)
+                                    ?.let { (text, cursor) -> field = TextFieldValue(text, TextRange(cursor)) }
+                            },
+                            label = { Text(token) }
+                        )
+                    }
+                }
+                Text(
+                    stringResource(R.string.name_template_preview, preview),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(template) }) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = {
+            Row {
+                if (initial.isNotEmpty()) {
+                    TextButton(onClick = { onSave("") }) { Text(stringResource(R.string.name_template_reset)) }
+                }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            }
+        }
+    )
+}
+
+@Composable
+private fun AutoBackupDialog(
+    options: List<Pair<Int, String>>,
+    selected: Int,
+    folderName: String?,
+    onSelect: (Int) -> Unit,
+    onBackupNow: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+        title = { Text(stringResource(R.string.auto_backup_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                options.forEach { (value, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .selectable(selected = value == selected, role = Role.RadioButton, onClick = { onSelect(value) }),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = value == selected, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                Text(
+                    text = if (folderName != null) stringResource(R.string.auto_backup_where, folderName)
+                    else stringResource(R.string.auto_backup_pick_folder),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onBackupNow) { Text(stringResource(R.string.auto_backup_now)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        }
     )
 }
 

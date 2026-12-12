@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.frscan.app.data.db.PageEntity
@@ -19,6 +20,7 @@ import com.frscan.app.engine.pdf.PdfEncryptor
 import com.frscan.app.engine.pdf.PdfPageCopier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -49,21 +51,30 @@ data class ExportOptions(
     val watermarkText: String = "",
     val watermarkOpacity: Float = 0.22f,
     /** When set, the PDF is locked with this password (AES-256). Ignored for JPG. */
-    val password: String? = null
+    val password: String? = null,
+    /** Recognise the text of image pages and add it invisibly, so the PDF can be searched and copied from. */
+    val searchable: Boolean = false
 )
 
 data class ExportResult(
     val files: List<File>,
     val mimeType: String,
     val totalBytes: Long,
-    val targetExceededWarning: Boolean = false
+    val targetExceededWarning: Boolean = false,
+    /** Searchable export: image pages whose text was read, and how many of them could not be read. */
+    val textPages: Int = 0,
+    val textMissingPages: Int = 0
 )
 
 data class CompressionStep(val maxDim: Int, val jpegQuality: Int)
 
+/** The folder chosen for saved files was removed or its access was revoked. */
+class SaveFolderUnavailableException(cause: Throwable? = null) : IOException("Save folder unavailable", cause)
+
 class PdfExportEngine(
     private val context: Context,
-    private val storage: ScanFileStorage
+    private val storage: ScanFileStorage,
+    private val textReader: PageTextReader? = null
 ) {
 
     companion object {
@@ -148,17 +159,43 @@ class PdfExportEngine(
         }
     }
 
+    /**
+     * Exports [pages]. [onTextProgress] reports pages whose text has been read so far when
+     * [ExportOptions.searchable] is on (text recognition is the slow part).
+     */
     suspend fun exportDocument(
         title: String,
         pages: List<PageEntity>,
-        options: ExportOptions
+        options: ExportOptions,
+        onTextProgress: ((done: Int, total: Int) -> Unit)? = null
     ): ExportResult = withContext(Dispatchers.IO) {
         require(pages.isNotEmpty()) { "Document has no pages" }
 
         val exportDir = File(storage.exportsCacheDir, "job_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
             .apply { mkdirs() }
         try {
-            exportInto(exportDir, title, pages, options)
+            val session = textReader?.takeIf { options.searchable && options.format == ExportFormat.PDF }?.openSession()
+            val job = coroutineContext[Job]
+            val seen = HashSet<Int>()
+            val missing = HashSet<Int>()
+            try {
+                // Text is read only for pages written as images, as the writer reaches them (size
+                // retries ask again and get the cached text)
+                val textFor: ((Int) -> PageText?)? = session?.let { s ->
+                    { idx ->
+                        // The writer runs without suspending: stop between pages when cancelled
+                        if (job?.isActive == false) throw CancellationException("Export cancelled")
+                        if (seen.add(idx)) onTextProgress?.invoke(idx, pages.size)
+                        s.read(pages[idx].processedPath, pages[idx].updatedAt).also {
+                            if (it == null) missing += idx else missing -= idx
+                        }
+                    }
+                }
+                exportInto(exportDir, title, pages, options, textFor)
+                    .copy(textPages = seen.size, textMissingPages = missing.size)
+            } finally {
+                session?.close()
+            }
         } catch (t: Throwable) {
             // Never leave half-written PDFs/JPEGs behind in the share cache
             exportDir.deleteRecursively()
@@ -170,7 +207,8 @@ class PdfExportEngine(
         exportDir: File,
         title: String,
         pages: List<PageEntity>,
-        options: ExportOptions
+        options: ExportOptions,
+        textFor: ((Int) -> PageText?)? = null
     ): ExportResult {
         val safeName = sanitizeFileName(title)
 
@@ -221,7 +259,7 @@ class PdfExportEngine(
         val writtenBytes = VectorSources().use { sources ->
             val vectorPlan = pages.map { page -> sources.vectorPageFor(page, options, perPageBudget) }
             if (vectorPlan.all { it == null }) {
-                writeRasterPdf(pdfFile, pages, options, perPageBudget, safeName)
+                writeRasterPdf(pdfFile, pages, options, perPageBudget, safeName, textFor)
             } else {
                 try {
                     FileOutputStream(pdfFile).use { out ->
@@ -233,6 +271,7 @@ class PdfExportEngine(
                         ) { idx ->
                             vectorPlan[idx] ?: MinimalPdfWriter.PageContent.Jpeg(
                                 encodePageForExport(pages[idx], options, perPageBudget)
+                                    .copy(text = textFor?.invoke(idx))
                             )
                         }
                     }
@@ -241,7 +280,7 @@ class PdfExportEngine(
                 } catch (_: Exception) {
                     // A source PDF our reader could open but not fully copy: never fail the
                     // export, fall back to the image pages (the same output as before v1.6).
-                    writeRasterPdf(pdfFile, pages, options, perPageBudget, safeName)
+                    writeRasterPdf(pdfFile, pages, options, perPageBudget, safeName, textFor)
                 }
             }
         }
@@ -268,19 +307,34 @@ class PdfExportEngine(
         pages: List<PageEntity>,
         options: ExportOptions,
         perPageBudget: Long?,
-        safeName: String
+        safeName: String,
+        textFor: ((Int) -> PageText?)? = null
     ): Long = FileOutputStream(pdfFile).use { out ->
-        MinimalPdfWriter.writePdfStreaming(
-            output = out,
-            pageCount = pages.size,
-            pageSizing = options.pageSizing,
-            title = safeName
-        ) { idx ->
-            encodePageForExport(
-                page = pages[idx],
-                options = options,
-                perPageBudget = perPageBudget
-            )
+        if (textFor != null) {
+            // Searchable: the text layer needs the writer that can add fonts
+            MinimalPdfWriter.writeMixedPdfStreaming(
+                output = out,
+                pageCount = pages.size,
+                pageSizing = options.pageSizing,
+                title = safeName
+            ) { idx ->
+                MinimalPdfWriter.PageContent.Jpeg(
+                    encodePageForExport(pages[idx], options, perPageBudget).copy(text = textFor(idx))
+                )
+            }
+        } else {
+            MinimalPdfWriter.writePdfStreaming(
+                output = out,
+                pageCount = pages.size,
+                pageSizing = options.pageSizing,
+                title = safeName
+            ) { idx ->
+                encodePageForExport(
+                    page = pages[idx],
+                    options = options,
+                    perPageBudget = perPageBudget
+                )
+            }
         }
     }
 
@@ -521,6 +575,38 @@ class PdfExportEngine(
             }
         }
         savedNames
+    }
+
+    /**
+     * Saves the exported files into the folder the user picked ([treeUri], a document tree with
+     * persisted access). The folder's provider renames files whose names are already taken.
+     * Returns the saved display names.
+     */
+    suspend fun saveToFolder(result: ExportResult, treeUri: String): List<String> = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val tree = Uri.parse(treeUri)
+        val parent = try {
+            DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        } catch (e: Exception) {
+            throw SaveFolderUnavailableException(e)
+        }
+        val saved = mutableListOf<String>()
+        for (file in result.files) {
+            val target = try {
+                DocumentsContract.createDocument(resolver, parent, result.mimeType, file.name)
+            } catch (e: Exception) {
+                throw SaveFolderUnavailableException(e)
+            } ?: throw SaveFolderUnavailableException()
+            try {
+                val out = resolver.openOutputStream(target) ?: throw IOException("Unable to open ${file.name}")
+                out.use { o -> file.inputStream().use { it.copyTo(o) } }
+            } catch (t: Throwable) {
+                runCatching { DocumentsContract.deleteDocument(resolver, target) }
+                throw t
+            }
+            saved += file.name
+        }
+        saved
     }
 
     private fun uniqueFile(dir: File, name: String): File {

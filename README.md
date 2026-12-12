@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
-    <img src="https://img.shields.io/badge/Download-APK%2011.71%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Download-APK%2011.82%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.8.8-0F172A?style=flat-square" alt="Version 1.8.8" />
+  <img src="https://img.shields.io/badge/Version-1.9.0-0F172A?style=flat-square" alt="Version 1.9.0" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -29,6 +29,10 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   <tr>
     <td width="270"><img src="docs/icons/orientation.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Upside-Down Page Auto-Fix</strong></td>
     <td>Detects smart-scanner pages that arrive upside down (common with Arabic text), confirms each one on-device with bundled Arabic and English Tesseract OCR models, and turns it upright non-destructively with a one-tap Undo.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/text.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Copy Text &amp; Searchable PDF</strong></td>
+    <td>Read the Arabic and English text of any page on the device and copy or share it, or export PDFs with an invisible text layer so they can be searched, selected and copied in any PDF reader.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/auto-clean.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Auto-Clean or As-Is Photo Import</strong></td>
@@ -59,12 +63,28 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
     <td>Share images or PDFs directly into Frscan from WhatsApp, Telegram, or Gallery to crop, compress, redact, or watermark immediately.</td>
   </tr>
   <tr>
+    <td width="270"><img src="docs/icons/attach.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Scan for Other Apps</strong></td>
+    <td>When another app asks for a file, such as a mail attachment or a web upload, Frscan appears in the list: scan a page or pick a document and it comes back as a PDF or image.</td>
+  </tr>
+  <tr>
     <td width="270"><img src="docs/icons/redact.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Permanent Redact &amp; Blur</strong></td>
     <td>Draw solid blackout or mosaic pixelation boxes over sensitive numbers or addresses, permanently baked into exported images and PDFs.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/book-split.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Book Spread Split (RTL / LTR)</strong></td>
     <td>Split a two-page book photo into two separate pages: the divider starts on the detected page fold and can be dragged, with pages ordered right-to-left (Arabic) or left-to-right (English).</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/flatten.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Flatten Curved Book Pages</strong></td>
+    <td>Follows the text lines of a curved book page and straightens them, with a before and after preview, all on the device.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/eraser.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Page Eraser</strong></td>
+    <td>Paint over stains, fingers, holes or stray marks and they are filled with the paper around them.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/whiteboard.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Whiteboard Filter</strong></td>
+    <td>Clears glare and shadows from photos of whiteboards and keeps marker colours bright.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/merge.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Merge, Split &amp; Selective Export</strong></td>
@@ -81,6 +101,14 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   <tr>
     <td width="270"><img src="docs/icons/backup.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Backup &amp; Restore</strong></td>
     <td>Save every document, page and folder into one ZIP file and restore it on the same or another phone, added next to existing documents.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/folder.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Save Folder &amp; Automatic Backup</strong></td>
+    <td>Send exports to any folder you choose, such as a memory card or a folder another app syncs, and keep an automatic daily, weekly or monthly backup there, with the 3 newest kept.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/name.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Smart Document Names</strong></td>
+    <td>Name new documents from your own pattern, such as Receipt {date} or Contract {n}, or let Frscan suggest a name from the page's heading.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/trash.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Trash with 30-Day Restore</strong></td>
@@ -125,11 +153,14 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   - `AutoDocumentDetector`: straight-edge Hough search on the learned sheet mask, four-line sheet scoring, then snapping each side onto the photo's real paper edge, with a second zoomed-in look at sheets that fill only a small part of the photo
   - `PerspectiveCropEngine`: 4-point warp via `android.graphics.Matrix.setPolyToPoly`
   - `RedactEngine` &amp; `BookSplitEngine`: irreversible blackout/mosaic redaction and RTL/LTR spread splitting
-  - `ImageFilterEngine`: non-destructive `ColorMatrix` filters (Original, Enhanced, B&W Crisp, Grayscale)
+  - `ImageFilterEngine`: non-destructive `ColorMatrix` filters (Original, Enhanced, B&W Crisp, Grayscale) plus `WhiteboardEnhancer`, which divides out the background light
+  - `PageDewarper`: follows text lines across vertical strips and straightens curved book pages with a smooth vertical shift field
+  - `PageEraser`: fills painted marks from the paper around them
+  - `PdfTextLayer`: invisible searchable text layer with a tiny embedded glyphless font and a ToUnicode map, Arabic included
   - `PdfImportEngine`: local page previews via `android.graphics.pdf.PdfRenderer`, keeping the source PDF for vector export
   - `TextOrientationDetector`: deskewed baseline-asymmetry voting that settles upright and text-free pages in milliseconds
   - `UpdateChecker` &amp; `ReleaseNotesParser`: dynamic SemVer + Markdown release notes parser for GitHub Releases
-- **On-device OCR (the only native code):** Tesseract `5.5.1` via Tesseract4Android with `tessdata_fast` Arabic + English models, used solely by `PageOrientationCorrector` to confirm upside-down pages before flipping them (`arm64-v8a` and `armeabi-v7a`)
+- **On-device OCR (the only native code):** Tesseract `5.5.1` via Tesseract4Android with `tessdata_fast` Arabic + English models, used by `PageOrientationCorrector` to confirm upside-down pages before flipping them and by `PageTextReader` for copying text and searchable PDFs (`arm64-v8a` and `armeabi-v7a`)
 - **Build:** AGP `8.5.2`, `compileSdk 34`, `minSdk 24`, R8 code + resource shrinking
 
 ---

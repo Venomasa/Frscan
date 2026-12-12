@@ -11,12 +11,16 @@ import androidx.exifinterface.media.ExifInterface
 import com.frscan.app.data.db.PageEntity
 import com.frscan.app.engine.AutoDocumentDetector
 import com.frscan.app.engine.BookSplitEngine
+import com.frscan.app.engine.DewarpField
+import com.frscan.app.engine.EraseStroke
+import com.frscan.app.engine.PageFlattener
 import com.frscan.app.engine.ImageFilterEngine
 import com.frscan.app.engine.Markup
 import com.frscan.app.engine.MarkupEngine
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.PageFilterType
+import com.frscan.app.engine.PageEraser
 import com.frscan.app.engine.PageOrientationCorrector
 import com.frscan.app.engine.PerspectiveCropEngine
 import com.frscan.app.engine.RedactEngine
@@ -680,6 +684,55 @@ class ScanFileStorage(private val context: Context) {
             true
         } finally {
             marked.recycle()
+        }
+    }
+
+    /** Fills the areas painted with the eraser from the paper around them, baked in like markup. */
+    suspend fun applyEraseToPage(page: PageEntity, strokes: List<EraseStroke>): Boolean = withContext(Dispatchers.IO) {
+        val source = decodeFileSafely(File(page.originalPath), maxDimension = MAX_STORAGE_DIMENSION)
+            ?: return@withContext false
+        val oriented = try {
+            if (page.rotationDegrees % 360 != 0) ImageFilterEngine.rotateBitmap(source, page.rotationDegrees) else source
+        } finally {
+            if (page.rotationDegrees % 360 != 0) source.recycle()
+        }
+        val erased = try {
+            PageEraser.erase(oriented, strokes)
+        } finally {
+            oriented.recycle()
+        }
+        try {
+            stageAndCommitPageFiles(page, erased)
+            true
+        } finally {
+            erased.recycle()
+        }
+    }
+
+    /**
+     * Straightens the curved text lines of [page] with [field], measured on a [fieldWidth]-pixel
+     * wide preview of the same page (scaled to the stored size here). Baked into the original
+     * like a crop.
+     */
+    suspend fun applyFlattenToPage(page: PageEntity, field: DewarpField, fieldWidth: Int): Boolean = withContext(Dispatchers.IO) {
+        if (fieldWidth <= 0) return@withContext false
+        val source = decodeFileSafely(File(page.originalPath), maxDimension = MAX_STORAGE_DIMENSION)
+            ?: return@withContext false
+        val oriented = try {
+            if (page.rotationDegrees % 360 != 0) ImageFilterEngine.rotateBitmap(source, page.rotationDegrees) else source
+        } finally {
+            if (page.rotationDegrees % 360 != 0) source.recycle()
+        }
+        val flattened = try {
+            PageFlattener.apply(oriented, field.scaled(oriented.width.toFloat() / fieldWidth))
+        } finally {
+            oriented.recycle()
+        }
+        try {
+            stageAndCommitPageFiles(page, flattened)
+            true
+        } finally {
+            flattened.recycle()
         }
     }
 

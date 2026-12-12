@@ -1,0 +1,229 @@
+package com.frscan.app.engine
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/** One brush stroke of the eraser: page-normalised points and the brush width as a share of the page width. */
+data class EraseStroke(val points: List<NPoint>, val widthFraction: Float)
+
+/**
+ * Page eraser: removes stains, fingers, punch holes and stray marks by filling the painted area
+ * with the paper around it. The fill is a push-pull interpolation (pure Kotlin, unit-tested): the
+ * pixels outside the brush are averaged up an image pyramid and the holes are filled back down from
+ * the coarser levels, so the result follows the paper's shading smoothly in a few passes.
+ */
+object PageEraser {
+
+    /** Largest number of pixels the fill works on at full detail; larger areas are filled at a reduced scale. */
+    private const val MAX_WORK_PIXELS = 3_000_000
+
+    /** Returns a copy of [source] with every pixel under [strokes] filled from its surroundings. */
+    fun erase(source: Bitmap, strokes: List<EraseStroke>): Bitmap {
+        val out = source.copy(Bitmap.Config.ARGB_8888, true)
+            ?: throw IllegalStateException("Failed to allocate bitmap for erasing")
+        try {
+            eraseInPlace(out, strokes)
+            return out
+        } catch (t: Throwable) {
+            out.recycle()
+            throw t
+        }
+    }
+
+    private fun eraseInPlace(bitmap: Bitmap, strokes: List<EraseStroke>) {
+        val usable = strokes.filter { it.points.isNotEmpty() && it.widthFraction > 0f }
+        if (usable.isEmpty()) return
+        val w = bitmap.width
+        val h = bitmap.height
+        val box = strokeBounds(usable, w, h) ?: return
+        // Work on the strokes' area plus a ring of paper around them to fill from
+        val pad = max(8, (box[4] * 2f).toInt())
+        val x0 = max(0, box[0] - pad)
+        val y0 = max(0, box[1] - pad)
+        val x1 = min(w, box[2] + pad)
+        val y1 = min(h, box[3] + pad)
+        val rw = x1 - x0
+        val rh = y1 - y0
+        if (rw <= 0 || rh <= 0) return
+
+        val maskBmp = Bitmap.createBitmap(rw, rh, Bitmap.Config.ALPHA_8)
+        val mask: BooleanArray
+        try {
+            val canvas = Canvas(maskBmp)
+            canvas.translate(-x0.toFloat(), -y0.toFloat())
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                color = 0xFF000000.toInt()
+            }
+            for (s in usable) {
+                paint.strokeWidth = (s.widthFraction * w).coerceAtLeast(1f)
+                if (s.points.size == 1) {
+                    canvas.drawPoint(s.points[0].x * w, s.points[0].y * h, paint)
+                } else {
+                    val path = Path()
+                    path.moveTo(s.points[0].x * w, s.points[0].y * h)
+                    for (i in 1 until s.points.size) path.lineTo(s.points[i].x * w, s.points[i].y * h)
+                    canvas.drawPath(path, paint)
+                }
+            }
+            // Any coverage counts, so the brush's soft edge never pulls the stain back in
+            val alpha = ByteArray(rw * rh)
+            maskBmp.copyPixelsToBuffer(java.nio.ByteBuffer.wrap(alpha))
+            mask = BooleanArray(rw * rh) { alpha[it].toInt() != 0 }
+        } finally {
+            maskBmp.recycle()
+        }
+        val px = IntArray(rw * rh)
+        bitmap.getPixels(px, 0, rw, x0, y0, rw, rh)
+        fill(px, rw, rh, mask)
+        bitmap.setPixels(px, 0, rw, x0, y0, rw, rh)
+    }
+
+    /** Pixel bounds (x0, y0, x1, y1) of all strokes and the widest brush radius, or null when off the page. */
+    internal fun strokeBounds(strokes: List<EraseStroke>, w: Int, h: Int): IntArray? {
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        var radius = 0f
+        for (s in strokes) {
+            val r = s.widthFraction * w / 2f + 1f
+            radius = max(radius, r)
+            for (p in s.points) {
+                minX = min(minX, p.x * w - r)
+                maxX = max(maxX, p.x * w + r)
+                minY = min(minY, p.y * h - r)
+                maxY = max(maxY, p.y * h + r)
+            }
+        }
+        val x0 = max(0, minX.toInt())
+        val y0 = max(0, minY.toInt())
+        val x1 = min(w, ceil(maxX).toInt())
+        val y1 = min(h, ceil(maxY).toInt())
+        if (x1 <= x0 || y1 <= y0) return null
+        return intArrayOf(x0, y0, x1, y1, ceil(radius).toInt())
+    }
+
+    /**
+     * Fills the ARGB pixels of [px] ([w] x [h]) where [mask] is true from the unmasked ones, in
+     * place (push-pull). Pixels outside the mask are never changed. Areas larger than
+     * [maxWorkPixels] are filled on a block-averaged copy, which is smooth anyway.
+     */
+    internal fun fill(px: IntArray, w: Int, h: Int, mask: BooleanArray, maxWorkPixels: Int = MAX_WORK_PIXELS) {
+        if (mask.none { it }) return
+        if (mask.all { it }) return // nothing to fill from
+        val f = max(1, ceil(sqrt(w.toDouble() * h / maxWorkPixels)).toInt())
+        val bw = (w + f - 1) / f
+        val bh = (h + f - 1) / f
+        // Base level: per block, weighted colour sums and the share of unmasked pixels
+        var lw = bw
+        var lh = bh
+        var level = FloatArray(bw * bh * 4)
+        for (y in 0 until h) {
+            val by = y / f
+            for (x in 0 until w) {
+                val i = y * w + x
+                if (mask[i]) continue
+                val c = px[i]
+                val k = (by * bw + x / f) * 4
+                level[k] += ((c ushr 16) and 0xFF).toFloat()
+                level[k + 1] += ((c ushr 8) and 0xFF).toFloat()
+                level[k + 2] += (c and 0xFF).toFloat()
+                level[k + 3] += 1f
+            }
+        }
+        val norm = 1f / (f * f)
+        for (k in 0 until bw * bh) {
+            level[k * 4] *= norm
+            level[k * 4 + 1] *= norm
+            level[k * 4 + 2] *= norm
+            level[k * 4 + 3] *= norm
+        }
+        // Push: sum 2 x 2 children up to a single cell
+        val levels = ArrayList<FloatArray>()
+        val sizes = ArrayList<IntArray>()
+        levels += level
+        sizes += intArrayOf(lw, lh)
+        while (lw > 1 || lh > 1) {
+            val nw = (lw + 1) / 2
+            val nh = (lh + 1) / 2
+            val up = FloatArray(nw * nh * 4)
+            for (y in 0 until lh) for (x in 0 until lw) {
+                val s = (y * lw + x) * 4
+                val d = ((y / 2) * nw + x / 2) * 4
+                for (c in 0 until 4) up[d + c] += level[s + c]
+            }
+            level = up
+            lw = nw
+            lh = nh
+            levels += level
+            sizes += intArrayOf(lw, lh)
+        }
+        // Pull: each level's colour, holes taken from the filled coarser level
+        var coarse: FloatArray? = null
+        var cw = 0
+        var ch = 0
+        for (li in levels.indices.reversed()) {
+            val lv = levels[li]
+            val (ww, hh) = sizes[li].let { it[0] to it[1] }
+            val filled = FloatArray(ww * hh * 3)
+            for (y in 0 until hh) for (x in 0 until ww) {
+                val k = y * ww + x
+                val wt = lv[k * 4 + 3]
+                var r = 0f
+                var g = 0f
+                var b = 0f
+                if (wt > 0f) {
+                    r = lv[k * 4] / wt
+                    g = lv[k * 4 + 1] / wt
+                    b = lv[k * 4 + 2] / wt
+                }
+                val a = min(1f, wt)
+                if (a < 1f && coarse != null) {
+                    val sx = ((x + 0.5f) / 2f - 0.5f).coerceIn(0f, cw - 1f)
+                    val sy = ((y + 0.5f) / 2f - 0.5f).coerceIn(0f, ch - 1f)
+                    r = r * a + sample(coarse, cw, ch, sx, sy, 0) * (1f - a)
+                    g = g * a + sample(coarse, cw, ch, sx, sy, 1) * (1f - a)
+                    b = b * a + sample(coarse, cw, ch, sx, sy, 2) * (1f - a)
+                }
+                filled[k * 3] = r
+                filled[k * 3 + 1] = g
+                filled[k * 3 + 2] = b
+            }
+            coarse = filled
+            cw = ww
+            ch = hh
+        }
+        val base = coarse ?: return
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            if (!mask[i]) continue
+            val sx = ((x + 0.5f) / f - 0.5f).coerceIn(0f, bw - 1f)
+            val sy = ((y + 0.5f) / f - 0.5f).coerceIn(0f, bh - 1f)
+            val r = sample(base, bw, bh, sx, sy, 0).toInt().coerceIn(0, 255)
+            val g = sample(base, bw, bh, sx, sy, 1).toInt().coerceIn(0, 255)
+            val b = sample(base, bw, bh, sx, sy, 2).toInt().coerceIn(0, 255)
+            px[i] = (px[i] and (0xFF shl 24)) or (r shl 16) or (g shl 8) or b
+        }
+    }
+
+    private fun sample(v: FloatArray, w: Int, h: Int, x: Float, y: Float, c: Int): Float {
+        val x0 = x.toInt()
+        val y0 = y.toInt()
+        val x1 = min(w - 1, x0 + 1)
+        val y1 = min(h - 1, y0 + 1)
+        val fx = x - x0
+        val fy = y - y0
+        val a = v[(y0 * w + x0) * 3 + c] + (v[(y0 * w + x1) * 3 + c] - v[(y0 * w + x0) * 3 + c]) * fx
+        val b = v[(y1 * w + x0) * 3 + c] + (v[(y1 * w + x1) * 3 + c] - v[(y1 * w + x0) * 3 + c]) * fx
+        return a + (b - a) * fy
+    }
+}

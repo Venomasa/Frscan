@@ -14,6 +14,9 @@ import com.frscan.app.data.storage.LeadPageProgress
 import com.frscan.app.data.storage.PageFileSet
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.data.storage.StorageStats
+import com.frscan.app.engine.DewarpField
+import com.frscan.app.engine.DocumentNamer
+import com.frscan.app.engine.EraseStroke
 import com.frscan.app.engine.IdCardComposer
 import com.frscan.app.engine.Markup
 import com.frscan.app.engine.NormalizedQuad
@@ -95,6 +98,13 @@ class DocumentRepository(
     }
 
     fun observeTrash(): Flow<List<DocumentWithMeta>> = documentDao.observeTrash()
+
+    /** The name for a new document from the user's template, or [fallback] without one. */
+    suspend fun newDocumentTitle(template: String, fallback: String): String {
+        if (template.isBlank()) return fallback
+        val number = withContext(Dispatchers.IO) { runCatching { documentDao.countAll() }.getOrDefault(0) } + 1
+        return DocumentNamer.format(template, System.currentTimeMillis(), number) ?: fallback
+    }
 
     fun observeDocument(docId: Long): Flow<DocumentEntity?> = documentDao.observeById(docId)
 
@@ -648,6 +658,33 @@ class DocumentRepository(
         val now = System.currentTimeMillis()
         db.withTransaction {
             // The original PDF page no longer matches; the kept photo still allows Undo auto-clean
+            pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now, pdfSourcePath = null, pdfPageIndex = null))
+            documentDao.touch(page.documentId, now)
+        }
+        true
+    }
+
+    /** Erases stains and marks under [strokes] (baked into the page like markup). */
+    suspend fun erasePage(pageId: Long, strokes: List<EraseStroke>): Boolean = withContext(Dispatchers.IO) {
+        if (strokes.isEmpty()) return@withContext false
+        val page = pageDao.getById(pageId) ?: return@withContext false
+        val ok = storage.applyEraseToPage(page, strokes)
+        if (!ok) return@withContext false
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now, pdfSourcePath = null, pdfPageIndex = null))
+            documentDao.touch(page.documentId, now)
+        }
+        true
+    }
+
+    /** Straightens curved text lines on a page; [field] was measured on a [fieldWidth]-pixel preview. */
+    suspend fun flattenPage(pageId: Long, field: DewarpField, fieldWidth: Int): Boolean = withContext(Dispatchers.IO) {
+        val page = pageDao.getById(pageId) ?: return@withContext false
+        val ok = storage.applyFlattenToPage(page, field, fieldWidth)
+        if (!ok) return@withContext false
+        val now = System.currentTimeMillis()
+        db.withTransaction {
             pageDao.update(page.copy(rotationDegrees = 0, updatedAt = now, pdfSourcePath = null, pdfPageIndex = null))
             documentDao.touch(page.documentId, now)
         }

@@ -26,6 +26,34 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.9.0",
+            date = "2026-12-12",
+            summaryEn = "Copy text from pages, searchable PDFs, flattening for curved book pages, an eraser, a whiteboard filter, scanning straight into other apps, smart names and automatic backups.",
+            summaryAr = "نسخ النص من الصفحات، وملفات PDF قابلة للبحث، وتسوية صفحات الكتب المقوسة، وممحاة، وفلتر للسبورة، والمسح مباشرة لتطبيقات أخرى، وأسماء ذكية، ونسخ احتياطي تلقائي.",
+            addedEn = listOf(
+                "Text: read the Arabic and English text of any page on your device, then copy or share it",
+                "Searchable text for exported PDFs, so the text can be searched, selected and copied in any PDF reader",
+                "Flatten: straightens text lines that bend on curved book pages, with a before and after preview",
+                "Erase: paint over stains, fingers, holes or marks to remove them",
+                "Whiteboard filter: clears glare and shadows and keeps marker colours bright",
+                "Scan with Frscan from other apps: when an app such as your mail asks for a file, scan a page or pick a document and it is attached as a PDF or image",
+                "Names for new documents from your own pattern, such as Receipt {date}, and a button that suggests a name from the page's heading",
+                "Save folder: exports go to a folder you choose, such as a memory card or a folder another app syncs",
+                "Automatic backup every day, week or month into your save folder, keeping the 3 newest"
+            ),
+            addedAr = listOf(
+                "النص: قراءة النص العربي والإنجليزي في أي صفحة على جهازك، ثم نسخه أو مشاركته",
+                "نص قابل للبحث في ملفات PDF المصدّرة، فيمكن البحث في النص وتحديده ونسخه في أي قارئ PDF",
+                "التسوية: تعدّل أسطر النص المنحنية في صفحات الكتب المقوسة، مع معاينة قبل وبعد",
+                "الممحاة: امسح بإصبعك على البقع والأصابع والثقوب والعلامات لإزالتها",
+                "فلتر السبورة: يزيل الانعكاس والظلال ويبقي ألوان الأقلام زاهية",
+                "المسح بواسطة Frscan من تطبيقات أخرى: عندما يطلب تطبيق مثل البريد ملفاً، امسح صفحة أو اختر مستنداً فيُرفق كملف PDF أو صورة",
+                "أسماء المستندات الجديدة من نمط تختاره مثل إيصال {date}، وزر يقترح اسماً من عنوان الصفحة",
+                "مجلد الحفظ: تذهب الملفات المصدّرة إلى مجلد تختاره، مثل بطاقة الذاكرة أو مجلد يزامنه تطبيق آخر",
+                "نسخ احتياطي تلقائي يومياً أو أسبوعياً أو شهرياً إلى مجلد الحفظ، مع الاحتفاظ بأحدث 3 نسخ"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.8.8",
             date = "2026-12-11",
             summaryEn = "Auto-crop now finds small documents, such as an ID card or a receipt photographed from a distance.",

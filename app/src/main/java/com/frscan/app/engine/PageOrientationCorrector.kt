@@ -5,8 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.Closeable
-import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -31,14 +29,7 @@ class PageOrientationCorrector(private val context: Context) {
         private const val ANALYSIS_MAX_DIMENSION = 1400
         private const val OCR_MAX_WIDTH = 2000
         private const val OCR_MIN_HEIGHT = 24
-        private const val TESS_LANGUAGES = "ara+eng"
-        private const val TESSDATA_ASSET_DIR = "tessdata"
-        private const val TESSDATA_VERSION_MARKER = ".tessdata_v1"
-        private val TESSDATA_FILES = listOf("ara.traineddata", "eng.traineddata")
     }
-
-    private val tessRoot: File get() = File(context.filesDir, "tesseract")
-    private val installLock = Any()
 
     /**
      * Opens a session for one import batch; the OCR engine is created lazily and freed on close.
@@ -155,9 +146,9 @@ class PageOrientationCorrector(private val context: Context) {
             if (tessFailed) return null
             tess?.let { return it }
             return try {
-                val root = ensureTessdataInstalled()
+                val root = TesseractData.ensureInstalled(context)
                 val api = TessBaseAPI()
-                if (!api.init(root.absolutePath, TESS_LANGUAGES, TessBaseAPI.OEM_LSTM_ONLY)) {
+                if (!api.init(root.absolutePath, TesseractData.LANGUAGES, TessBaseAPI.OEM_LSTM_ONLY)) {
                     api.recycle()
                     tessFailed = true
                     null
@@ -227,30 +218,5 @@ class PageOrientationCorrector(private val context: Context) {
             postRotate(90f)
         }
         return Bitmap.createBitmap(page, left, 0, right - left, page.height, m, true)
-    }
-
-    /** Copies bundled traineddata into filesDir once (Tesseract needs real file paths). */
-    private fun ensureTessdataInstalled(): File {
-        synchronized(installLock) {
-            val dataDir = File(tessRoot, "tessdata").apply { mkdirs() }
-            val marker = File(dataDir, TESSDATA_VERSION_MARKER)
-            val complete = marker.exists() && TESSDATA_FILES.all { File(dataDir, it).length() > 0L }
-            if (!complete) {
-                for (name in TESSDATA_FILES) {
-                    val target = File(dataDir, name)
-                    val tmp = File(dataDir, "$name.tmp")
-                    context.assets.open("$TESSDATA_ASSET_DIR/$name").use { input ->
-                        FileOutputStream(tmp).use { output -> input.copyTo(output, 64 * 1024) }
-                    }
-                    if (target.exists()) target.delete()
-                    if (!tmp.renameTo(target)) {
-                        tmp.copyTo(target, overwrite = true)
-                        tmp.delete()
-                    }
-                }
-                marker.writeText("1")
-            }
-            return tessRoot
-        }
     }
 }

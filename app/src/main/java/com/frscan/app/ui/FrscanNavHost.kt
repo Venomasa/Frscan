@@ -150,7 +150,8 @@ fun FrscanNavHost(
                     prefsState = container.prefsState,
                     exportEngine = container.exportEngine,
                     pdfImportEngine = container.pdfImportEngine,
-                    orientationNotice = container.orientationNotice
+                    orientationNotice = container.orientationNotice,
+                    textReader = container.textReader
                 )
             )
             HomeScreen(
@@ -186,7 +187,8 @@ fun FrscanNavHost(
                     exportEngine = container.exportEngine,
                     preferences = container.preferences,
                     prefsState = container.prefsState,
-                    orientationNotice = container.orientationNotice
+                    orientationNotice = container.orientationNotice,
+                    textReader = container.textReader
                 )
             )
             DocumentScreen(
@@ -217,7 +219,9 @@ fun FrscanNavHost(
                     preferences = container.preferences,
                     prefsState = container.prefsState,
                     backupManager = container.backupManager,
-                    uriStreams = container.uriStreams
+                    uriStreams = container.uriStreams,
+                    saveFolder = container.saveFolder,
+                    autoBackup = container.autoBackup
                 )
             )
             SettingsScreen(

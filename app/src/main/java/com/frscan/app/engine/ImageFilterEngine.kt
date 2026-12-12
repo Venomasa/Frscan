@@ -16,7 +16,8 @@ enum class PageFilterType {
     ORIGINAL,
     ENHANCED,
     BW_CRISP,
-    GRAYSCALE;
+    GRAYSCALE,
+    WHITEBOARD;
 
     companion object {
         fun fromString(raw: String): PageFilterType {
@@ -70,6 +71,9 @@ object ImageFilterEngine {
             } else if (filterType == PageFilterType.ENHANCED) {
                 canvas.drawBitmap(source, matrix, paint)
                 applyPaperEnhanceInPlace(out)
+            } else if (filterType == PageFilterType.WHITEBOARD) {
+                canvas.drawBitmap(source, matrix, paint)
+                applyWhiteboardInPlace(out)
             } else {
                 paint.colorFilter = ColorMatrixColorFilter(colorMatrixFor(filterType))
                 canvas.drawBitmap(source, matrix, paint)
@@ -261,6 +265,44 @@ object ImageFilterEngine {
         futures.forEach { it.get() }
     }
 
+    /** Whiteboard filter ([WhiteboardEnhancer]), rows in bands on a few cores like Enhanced. */
+    private fun applyWhiteboardInPlace(bitmap: Bitmap) {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 8 || h < 8) return
+        val g = WhiteboardEnhancer.GRID
+        val small = Bitmap.createScaledBitmap(bitmap, g, g, true)
+        val light = try {
+            val px = IntArray(g * g)
+            small.getPixels(px, 0, g, 0, 0, g, g)
+            WhiteboardEnhancer.boardLight(px, g, g)
+        } finally {
+            if (small !== bitmap) small.recycle()
+        }
+        runInBands(h) { y0, y1 ->
+            val row = IntArray(w)
+            for (y in y0 until y1) {
+                bitmap.getPixels(row, 0, w, 0, y, w, 1)
+                WhiteboardEnhancer.enhanceRow(row, y, w, h, light)
+                bitmap.setPixels(row, 0, w, 0, y, w, 1)
+            }
+        }
+    }
+
+    /** Runs [work] on disjoint row ranges of a [h]-row image, on a few cores. */
+    private fun runInBands(h: Int, work: (Int, Int) -> Unit) {
+        val bands = min(enhanceThreads, max(1, h / 64))
+        val per = (h + bands - 1) / bands
+        val jobs = (0 until bands).map { band -> Runnable { work(band * per, min(h, band * per + per)) } }
+        if (jobs.size == 1) {
+            jobs[0].run()
+            return
+        }
+        val futures = jobs.drop(1).map { enhancePool.submit(it) }
+        jobs[0].run()
+        futures.forEach { it.get() }
+    }
+
     private val enhanceThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
 
     private val enhancePool: ExecutorService by lazy {
@@ -283,6 +325,7 @@ object ImageFilterEngine {
         return when (filterType) {
             PageFilterType.ORIGINAL -> ColorMatrix()
             PageFilterType.ENHANCED -> ColorMatrix() // not used: see applyPaperEnhanceInPlace
+            PageFilterType.WHITEBOARD -> ColorMatrix() // not used: see applyWhiteboardInPlace
             PageFilterType.GRAYSCALE -> {
                 ColorMatrix().apply { setSaturation(0f) }
             }

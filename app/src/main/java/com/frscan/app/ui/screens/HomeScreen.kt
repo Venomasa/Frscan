@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.TextSnippet
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Check
@@ -893,7 +894,8 @@ fun HomeScreen(
                 viewModel.renameDocument(target.id, it)
                 renameTarget = null
             },
-            onDismiss = { renameTarget = null }
+            onDismiss = { renameTarget = null },
+            onSuggest = { viewModel.suggestTitle(target.id) }
         )
     }
 
@@ -964,10 +966,12 @@ fun HomeScreen(
             title = doc.title,
             pages = pages,
             defaultPageSize = prefs.defaultPageSize,
+            saveFolderUri = prefs.saveFolderUri.ifEmpty { null },
+            saveFolderName = prefs.saveFolderName,
             defaultWatermarkOn = doc.isIdCard,
             exportEngine = viewModel.exportEngine,
             onDismiss = { exportDoc = null },
-            onExportRun = { t, p, opts -> viewModel.runExport(t, p, opts) },
+            onExportRun = { t, p, opts, progress -> viewModel.runExport(t, p, opts, progress) },
             onShowMessage = { msg ->
                 scope.launch { snackbarHostState.showSnackbar(msg) }
             }
@@ -1400,9 +1404,14 @@ fun TextInputDialog(
     initialValue: String,
     confirmLabel: String,
     onConfirm: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** When set, offers a name read from the document's first page. */
+    onSuggest: (suspend () -> String?)? = null
 ) {
     var text by remember(initialValue) { mutableStateOf(initialValue) }
+    var suggesting by remember { mutableStateOf(false) }
+    var suggestFailed by remember { mutableStateOf(false) }
+    val suggestScope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -1411,15 +1420,47 @@ fun TextInputDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it.take(64) },
-                label = { Text(label) },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focusRequester)
-            )
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.take(64) },
+                    label = { Text(label) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                )
+                if (onSuggest != null) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        enabled = !suggesting,
+                        onClick = {
+                            suggesting = true
+                            suggestFailed = false
+                            suggestScope.launch {
+                                val name = runCatching { onSuggest() }.getOrNull()
+                                if (name.isNullOrBlank()) suggestFailed = true else text = name.take(64)
+                                suggesting = false
+                            }
+                        }
+                    ) {
+                        if (suggesting) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.AutoMirrored.Filled.TextSnippet, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(if (suggesting) R.string.reading_text else R.string.suggest_name_from_text))
+                    }
+                    if (suggestFailed) {
+                        Text(
+                            stringResource(R.string.suggest_name_none),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         },
         confirmButton = {
             Button(

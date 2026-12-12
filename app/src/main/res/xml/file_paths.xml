@@ -7,4 +7,8 @@
     <cache-path
         name="camera_tmp"
         path="camera_tmp/" />
+    <!-- Files handed to other apps through the picker; kept a day so late readers still find them -->
+    <cache-path
+        name="picks"
+        path="picks/" />
 </paths>

@@ -12,7 +12,9 @@ import kotlin.math.max
 data class PdfJpegPage(
     val jpegBytes: ByteArray,
     val pixelWidth: Int,
-    val pixelHeight: Int
+    val pixelHeight: Int,
+    /** Recognised text drawn invisibly over the image so the page is searchable (mixed writer only). */
+    val text: PageText? = null
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -360,6 +362,21 @@ object MinimalPdfWriter {
         offsets[1] = offset
         writeAscii("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
 
+        // The invisible-text font, written once before the first page that needs it
+        var textFont = 0
+        fun ensureTextFont(): Int {
+            if (textFont != 0) return textFont
+            val ids = IntArray(6) { sink.allocate() }
+            for ((num, body) in PdfTextLayer.fontObjects(ids)) {
+                offsets[num] = offset
+                writeAscii("$num 0 obj\n")
+                writeBytes(body)
+                writeAscii("\nendobj\n")
+            }
+            textFont = ids[0]
+            return textFont
+        }
+
         val kids = ArrayList<Int>(pageCount)
         for (idx in 0 until pageCount) {
             when (val content = pageProvider(idx)) {
@@ -382,18 +399,22 @@ object MinimalPdfWriter {
                         else -> "/DeviceRGB" to ""
                     }
                     val (pageW, pageH, drawW, drawH, drawX, drawY) = computePageGeometry(imgWidth, imgHeight, pageSizing)
-                    val contentBytes = String.format(
-                        Locale.US,
-                        "q\n%.2f 0 0 %.2f %.2f %.2f cm\n/Im0 Do\nQ\n",
-                        drawW, drawH, drawX, drawY
-                    ).toByteArray(StandardCharsets.US_ASCII)
+                    val textOps = page.text?.let { PdfTextLayer.contentOps(it, drawX, drawY, drawW, drawH) }.orEmpty()
+                    val fontRes = if (textOps.isNotEmpty()) " /Font << ${PdfTextLayer.FONT_NAME} ${ensureTextFont()} 0 R >>" else ""
+                    val contentBytes = (
+                        String.format(
+                            Locale.US,
+                            "q\n%.2f 0 0 %.2f %.2f %.2f cm\n/Im0 Do\nQ\n",
+                            drawW, drawH, drawX, drawY
+                        ) + textOps
+                        ).toByteArray(StandardCharsets.US_ASCII)
 
                     offsets[pageObjId] = offset
                     writeAscii(
                         String.format(
                             Locale.US,
-                            "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n",
-                            pageObjId, pageW, pageH, imageObjId, contentObjId
+                            "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /XObject << /Im0 %d 0 R >>%s >> /Contents %d 0 R >>\nendobj\n",
+                            pageObjId, pageW, pageH, imageObjId, fontRes, contentObjId
                         )
                     )
                     offsets[contentObjId] = offset

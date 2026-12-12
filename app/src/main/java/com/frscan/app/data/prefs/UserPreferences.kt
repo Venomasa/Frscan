@@ -7,11 +7,13 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 
@@ -73,6 +75,16 @@ data class UserPrefsState(
     val lastUpdateCheckMs: Long = 0L,
     val snoozedUpdateTag: String = "",
     val snoozedAtMs: Long = 0L,
+    /** Template for new document names (see DocumentNamer); empty keeps the built-in name. */
+    val nameTemplate: String = "",
+    /** Folder picked for saved files and automatic backups (document tree URI), empty for Downloads/Frscan. */
+    val saveFolderUri: String = "",
+    val saveFolderName: String = "",
+    /** Days between automatic backups into the save folder; 0 turns them off. */
+    val autoBackupDays: Int = 0,
+    val lastAutoBackupMs: Long = 0L,
+    /** When the last automatic backup attempt failed; 0 once one succeeds. */
+    val autoBackupFailedMs: Long = 0L,
     val isLoaded: Boolean = false
 )
 
@@ -110,6 +122,12 @@ class UserPreferences(private val context: Context) {
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
         val SNOOZED_UPDATE_TAG = stringPreferencesKey("snoozed_update_tag")
         val SNOOZED_AT_MS = longPreferencesKey("snoozed_at_ms")
+        val NAME_TEMPLATE = stringPreferencesKey("name_template")
+        val SAVE_FOLDER_URI = stringPreferencesKey("save_folder_uri")
+        val SAVE_FOLDER_NAME = stringPreferencesKey("save_folder_name")
+        val AUTO_BACKUP_DAYS = intPreferencesKey("auto_backup_days")
+        val LAST_AUTO_BACKUP_MS = longPreferencesKey("last_auto_backup_ms")
+        val AUTO_BACKUP_FAILED_MS = longPreferencesKey("auto_backup_failed_ms")
     }
 
     val prefsFlow: Flow<UserPrefsState> = context.dataStore.data
@@ -140,6 +158,12 @@ class UserPreferences(private val context: Context) {
                 lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
                 snoozedUpdateTag = prefs[Keys.SNOOZED_UPDATE_TAG] ?: "",
                 snoozedAtMs = prefs[Keys.SNOOZED_AT_MS] ?: 0L,
+                nameTemplate = prefs[Keys.NAME_TEMPLATE] ?: "",
+                saveFolderUri = prefs[Keys.SAVE_FOLDER_URI] ?: "",
+                saveFolderName = prefs[Keys.SAVE_FOLDER_NAME] ?: "",
+                autoBackupDays = (prefs[Keys.AUTO_BACKUP_DAYS] ?: 0).coerceIn(0, 365),
+                lastAutoBackupMs = prefs[Keys.LAST_AUTO_BACKUP_MS] ?: 0L,
+                autoBackupFailedMs = prefs[Keys.AUTO_BACKUP_FAILED_MS] ?: 0L,
                 isLoaded = true
             )
         }
@@ -191,6 +215,37 @@ class UserPreferences(private val context: Context) {
 
     suspend fun recordUpdateCheck(timestampMs: Long) {
         context.dataStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = timestampMs }
+    }
+
+    /** The stored preferences right now. */
+    suspend fun current(): UserPrefsState = prefsFlow.first()
+
+    suspend fun setNameTemplate(template: String) {
+        context.dataStore.edit { it[Keys.NAME_TEMPLATE] = template.take(64) }
+    }
+
+    /** Sets the save folder; an empty [uri] goes back to Downloads/Frscan and stops automatic backups. */
+    suspend fun setSaveFolder(uri: String, name: String) {
+        context.dataStore.edit {
+            it[Keys.SAVE_FOLDER_URI] = uri
+            it[Keys.SAVE_FOLDER_NAME] = name
+            if (uri.isEmpty()) it[Keys.AUTO_BACKUP_DAYS] = 0
+        }
+    }
+
+    suspend fun setAutoBackupDays(days: Int) {
+        context.dataStore.edit { it[Keys.AUTO_BACKUP_DAYS] = days.coerceIn(0, 365) }
+    }
+
+    suspend fun setLastAutoBackup(timestampMs: Long) {
+        context.dataStore.edit {
+            it[Keys.LAST_AUTO_BACKUP_MS] = timestampMs
+            it[Keys.AUTO_BACKUP_FAILED_MS] = 0L
+        }
+    }
+
+    suspend fun setAutoBackupFailed(timestampMs: Long) {
+        context.dataStore.edit { it[Keys.AUTO_BACKUP_FAILED_MS] = timestampMs }
     }
 
     suspend fun snoozeUpdate(tag: String, nowMs: Long) {

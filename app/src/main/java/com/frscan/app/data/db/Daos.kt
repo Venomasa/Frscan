@@ -78,6 +78,10 @@ interface DocumentDao {
     @Query("SELECT * FROM documents WHERE deletedAt IS NULL ORDER BY createdAt ASC")
     suspend fun getAllActive(): List<DocumentEntity>
 
+    /** Documents ever kept, trash included (numbers new documents for name templates). */
+    @Query("SELECT COUNT(*) FROM documents")
+    suspend fun countAll(): Int
+
     @Query("SELECT id FROM documents")
     suspend fun getAllDocumentIds(): List<Long>
 

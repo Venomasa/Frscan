@@ -11,7 +11,9 @@ import com.frscan.app.OrientationNotice
 import com.frscan.app.R
 import com.frscan.app.BuildConfig
 import com.frscan.app.data.backup.BackupFormatException
+import com.frscan.app.data.backup.AutoBackupRunner
 import com.frscan.app.data.backup.BackupManager
+import com.frscan.app.data.backup.SaveFolder
 import com.frscan.app.data.backup.UriStreams
 import com.frscan.app.data.db.DocumentEntity
 import com.frscan.app.data.db.DocumentWithMeta
@@ -30,16 +32,22 @@ import com.frscan.app.data.storage.ImportProgress
 import com.frscan.app.data.storage.ImportProgressListener
 import com.frscan.app.data.storage.StorageStats
 import com.frscan.app.engine.DocumentSorting
+import com.frscan.app.engine.EraseStroke
 import com.frscan.app.engine.ExportOptions
 import com.frscan.app.engine.ExportResult
 import com.frscan.app.engine.Markup
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.NormalizedRect
+import com.frscan.app.engine.DewarpField
 import com.frscan.app.engine.PageFilterType
+import com.frscan.app.engine.PageText
+import com.frscan.app.engine.PageTextReader
+import com.frscan.app.engine.TitleSuggester
 import com.frscan.app.engine.PdfExportEngine
 import com.frscan.app.engine.PdfImportEngine
 import com.frscan.app.engine.PdfPasswordProtectedException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -58,6 +66,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Locale-independent user message resolved by the UI (keeps Context out of ViewModels). */
@@ -100,8 +109,15 @@ class HomeViewModel(
     val prefs: StateFlow<UserPrefsState>,
     val exportEngine: PdfExportEngine,
     private val pdfImportEngine: PdfImportEngine,
-    private val orientationNotice: MutableStateFlow<OrientationNotice?>
+    private val orientationNotice: MutableStateFlow<OrientationNotice?>,
+    private val textReader: PageTextReader
 ) : ViewModel() {
+
+    /** A name for document [docId] taken from the text of its first page, or null when none was found. */
+    suspend fun suggestTitle(docId: Long): String? {
+        val first = repository.getPages(docId).firstOrNull() ?: return null
+        return textReader.readOnce(first.processedPath, first.updatedAt)?.let(TitleSuggester::suggest)
+    }
 
     private val selectedFolderId = MutableStateFlow<Long?>(null)
     private val searchQuery = MutableStateFlow("")
@@ -241,6 +257,7 @@ class HomeViewModel(
      * are turned upright non-destructively and can be undone from the snackbar.
      */
     fun createDocumentFromUris(
+        /** The built-in name; the user's name template, when set, takes its place. */
         title: String,
         uris: List<Uri>,
         autoEnhance: Boolean = false,
@@ -249,7 +266,7 @@ class HomeViewModel(
     ) {
         runImportJob(UiMessage.Text(R.string.scan_failed), paced = uris.size == 1) { progress ->
             val outcome = repository.createDocumentFromUris(
-                title = title,
+                title = repository.newDocumentTitle(prefs.value.nameTemplate, title),
                 uris = uris,
                 folderId = selectedFolderId.value,
                 autoEnhance = autoEnhance,
@@ -365,8 +382,13 @@ class HomeViewModel(
 
     suspend fun getPagesForExport(docId: Long): List<PageEntity> = repository.getPages(docId)
 
-    suspend fun runExport(title: String, pages: List<PageEntity>, options: ExportOptions): ExportResult {
-        return exportEngine.exportDocument(title, pages, options)
+    suspend fun runExport(
+        title: String,
+        pages: List<PageEntity>,
+        options: ExportOptions,
+        onTextProgress: ((Int, Int) -> Unit)? = null
+    ): ExportResult {
+        return exportEngine.exportDocument(title, pages, options, onTextProgress)
     }
 
     private fun openOrFail(docId: Long?, @StringRes failure: Int): HomeEvent =
@@ -378,7 +400,8 @@ class HomeViewModel(
         private val prefsState: StateFlow<UserPrefsState>,
         private val exportEngine: PdfExportEngine,
         private val pdfImportEngine: PdfImportEngine,
-        private val orientationNotice: MutableStateFlow<OrientationNotice?>
+        private val orientationNotice: MutableStateFlow<OrientationNotice?>,
+        private val textReader: PageTextReader
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -388,7 +411,8 @@ class HomeViewModel(
                 prefsState,
                 exportEngine,
                 pdfImportEngine,
-                orientationNotice
+                orientationNotice,
+                textReader
             ) as T
         }
     }
@@ -400,7 +424,8 @@ class DocumentViewModel(
     val exportEngine: PdfExportEngine,
     private val preferences: UserPreferences,
     private val prefs: StateFlow<UserPrefsState>,
-    private val orientationNotice: MutableStateFlow<OrientationNotice?>
+    private val orientationNotice: MutableStateFlow<OrientationNotice?>,
+    private val textReader: PageTextReader
 ) : ViewModel() {
 
     val document: StateFlow<DocumentEntity?> = repository.observeDocument(docId)
@@ -508,6 +533,27 @@ class DocumentViewModel(
         runSerializedMutation { failIfNot(repository.markupPage(pageId, markups)) }
     }
 
+    /**
+     * Reads the text on [page] (cached per page version). Null when it could not be read. If the
+     * caller is cancelled the recognition is asked to stop.
+     */
+    suspend fun readPageText(page: PageEntity): PageText? =
+        textReader.readOnce(page.processedPath, page.updatedAt)
+
+    /** A document name taken from the text of the first page, or null when none was found. */
+    suspend fun suggestTitle(): String? {
+        val first = pages.value.firstOrNull() ?: return null
+        return readPageText(first)?.let(TitleSuggester::suggest)
+    }
+
+    fun flattenPage(pageId: Long, field: DewarpField, fieldWidth: Int) {
+        runSerializedMutation { failIfNot(repository.flattenPage(pageId, field, fieldWidth)) }
+    }
+
+    fun erasePage(pageId: Long, strokes: List<EraseStroke>) {
+        runSerializedMutation { failIfNot(repository.erasePage(pageId, strokes)) }
+    }
+
     fun splitPage(pageId: Long, splitRatio: Float, rtlOrder: Boolean) {
         runSerializedMutation { failIfNot(repository.splitPageIntoTwo(pageId, splitRatio, rtlOrder)) }
     }
@@ -586,8 +632,13 @@ class DocumentViewModel(
         }
     }
 
-    suspend fun runExport(title: String, currentPages: List<PageEntity>, options: ExportOptions): ExportResult {
-        return exportEngine.exportDocument(title, currentPages, options)
+    suspend fun runExport(
+        title: String,
+        currentPages: List<PageEntity>,
+        options: ExportOptions,
+        onTextProgress: ((Int, Int) -> Unit)? = null
+    ): ExportResult {
+        return exportEngine.exportDocument(title, currentPages, options, onTextProgress)
     }
 
     class Factory(
@@ -596,11 +647,12 @@ class DocumentViewModel(
         private val exportEngine: PdfExportEngine,
         private val preferences: UserPreferences,
         private val prefsState: StateFlow<UserPrefsState>,
-        private val orientationNotice: MutableStateFlow<OrientationNotice?>
+        private val orientationNotice: MutableStateFlow<OrientationNotice?>,
+        private val textReader: PageTextReader
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return DocumentViewModel(docId, repository, exportEngine, preferences, prefsState, orientationNotice) as T
+            return DocumentViewModel(docId, repository, exportEngine, preferences, prefsState, orientationNotice, textReader) as T
         }
     }
 }
@@ -613,8 +665,66 @@ class SettingsViewModel(
     private val preferences: UserPreferences,
     val prefs: StateFlow<UserPrefsState>,
     private val backupManager: BackupManager,
-    private val uriStreams: UriStreams
+    private val uriStreams: UriStreams,
+    private val saveFolder: SaveFolder,
+    private val autoBackup: AutoBackupRunner
 ) : ViewModel() {
+
+    fun setNameTemplate(template: String) {
+        viewModelScope.launch { runCatching { preferences.setNameTemplate(template.trim()) } }
+    }
+
+    /** Uses the folder the user just picked; [onDone] gets false when access could not be kept. */
+    fun chooseSaveFolder(treeUri: Uri, onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val name = withContext(Dispatchers.IO) { saveFolder.adopt(treeUri) }
+            if (name == null) {
+                onDone(false)
+                return@launch
+            }
+            val old = prefs.value.saveFolderUri
+            runCatching { preferences.setSaveFolder(treeUri.toString(), name) }
+            if (old.isNotEmpty() && old != treeUri.toString()) saveFolder.release(old)
+            onDone(true)
+        }
+    }
+
+    /** Back to Downloads/Frscan; automatic backups stop with it. */
+    fun clearSaveFolder() {
+        viewModelScope.launch {
+            val old = prefs.value.saveFolderUri
+            runCatching { preferences.setSaveFolder("", "") }
+            if (old.isNotEmpty()) saveFolder.release(old)
+        }
+    }
+
+    fun setAutoBackupDays(days: Int) {
+        viewModelScope.launch { runCatching { preferences.setAutoBackupDays(days) } }
+    }
+
+    /** True while Frscan can still write to the chosen folder. */
+    fun saveFolderReachable(): Boolean = saveFolder.hasAccess(prefs.value.saveFolderUri)
+
+    /** Makes an automatic-style backup in the save folder right away. */
+    fun backupToFolderNow(onDone: (UiMessage) -> Unit) {
+        if (_backupProgress.value != null) return
+        viewModelScope.launch {
+            _backupProgress.value = BackupProgress(restoring = false, done = 0, total = 0)
+            val result = runCatching {
+                autoBackup.runIfDue(force = true) { done, total -> _backupProgress.value = BackupProgress(restoring = false, done = done, total = total) }
+            }.getOrDefault(AutoBackupRunner.Result.FAILED)
+            _backupProgress.value = null
+            onDone(
+                UiMessage.Text(
+                    when (result) {
+                        AutoBackupRunner.Result.DONE -> R.string.auto_backup_done
+                        AutoBackupRunner.Result.NO_FOLDER -> R.string.save_folder_unavailable
+                        else -> R.string.backup_failed
+                    }
+                )
+            )
+        }
+    }
 
     private val _storageStats = MutableStateFlow(StorageStats(0L, 0L))
     val storageStats: StateFlow<StorageStats> = _storageStats.asStateFlow()
@@ -747,11 +857,13 @@ class SettingsViewModel(
         private val preferences: UserPreferences,
         private val prefsState: StateFlow<UserPrefsState>,
         private val backupManager: BackupManager,
-        private val uriStreams: UriStreams
+        private val uriStreams: UriStreams,
+        private val saveFolder: SaveFolder,
+        private val autoBackup: AutoBackupRunner
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return SettingsViewModel(repository, preferences, prefsState, backupManager, uriStreams) as T
+            return SettingsViewModel(repository, preferences, prefsState, backupManager, uriStreams, saveFolder, autoBackup) as T
         }
     }
 }

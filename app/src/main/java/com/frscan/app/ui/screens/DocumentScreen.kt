@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
@@ -133,6 +134,11 @@ import com.frscan.app.ui.prepareExternalLaunch
 import com.frscan.app.ui.components.ImportCleanChoiceSheet
 import com.frscan.app.ui.components.ProcessingOverlay
 import com.frscan.app.ui.components.BookSplitDialog
+import com.frscan.app.ui.components.EraseDialog
+import com.frscan.app.ui.components.FlattenDialog
+import androidx.compose.material.icons.filled.AutoStories
+import com.frscan.app.ui.components.PageTextDialog
+import androidx.compose.material.icons.automirrored.filled.TextSnippet
 import com.frscan.app.ui.components.ExportSheet
 import com.frscan.app.ui.components.FallbackCaptureDialog
 import com.frscan.app.ui.components.ManualCropDialog
@@ -183,6 +189,9 @@ fun DocumentScreen(
     var cropPageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var markupPageTarget by remember { mutableStateOf<Pair<PageEntity, MarkupTool>?>(null) }
     var redactPageTarget by remember { mutableStateOf<PageEntity?>(null) }
+    var erasePageTarget by remember { mutableStateOf<PageEntity?>(null) }
+    var textPageTarget by remember { mutableStateOf<PageEntity?>(null) }
+    var flattenPageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var splitPageTarget by remember { mutableStateOf<PageEntity?>(null) }
     var showFallbackDialog by remember { mutableStateOf(false) }
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
@@ -570,7 +579,8 @@ fun DocumentScreen(
                                 PageFilterType.ORIGINAL to R.string.filter_original,
                                 PageFilterType.ENHANCED to R.string.filter_enhanced,
                                 PageFilterType.BW_CRISP to R.string.filter_bw_crisp,
-                                PageFilterType.GRAYSCALE to R.string.filter_grayscale
+                                PageFilterType.GRAYSCALE to R.string.filter_grayscale,
+                                PageFilterType.WHITEBOARD to R.string.filter_whiteboard
                             )
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -729,6 +739,30 @@ fun DocumentScreen(
                                     label = stringResource(R.string.redact),
                                     enabled = !isProcessing,
                                     onClick = { redactPageTarget = currentPage }
+                                )
+                            }
+                            item {
+                                EditorDockButton(
+                                    icon = Icons.Default.CleaningServices,
+                                    label = stringResource(R.string.erase),
+                                    enabled = !isProcessing,
+                                    onClick = { erasePageTarget = currentPage }
+                                )
+                            }
+                            item {
+                                EditorDockButton(
+                                    icon = Icons.AutoMirrored.Filled.TextSnippet,
+                                    label = stringResource(R.string.copy_text_tool),
+                                    enabled = !isProcessing,
+                                    onClick = { textPageTarget = currentPage }
+                                )
+                            }
+                            item {
+                                EditorDockButton(
+                                    icon = Icons.Default.AutoStories,
+                                    label = stringResource(R.string.flatten),
+                                    enabled = !isProcessing,
+                                    onClick = { flattenPageTarget = currentPage }
                                 )
                             }
                             item {
@@ -950,7 +984,8 @@ fun DocumentScreen(
                 viewModel.renameDocument(it)
                 showRenameDialog = false
             },
-            onDismiss = { showRenameDialog = false }
+            onDismiss = { showRenameDialog = false },
+            onSuggest = { viewModel.suggestTitle() }
         )
     }
 
@@ -1010,6 +1045,43 @@ fun DocumentScreen(
         )
     }
 
+    erasePageTarget?.let { target ->
+        EraseDialog(
+            imagePath = target.originalPath,
+            rotationDegrees = target.rotationDegrees,
+            onDismiss = { erasePageTarget = null },
+            onApply = { strokes ->
+                erasePageTarget = null
+                viewModel.erasePage(target.id, strokes)
+            }
+        )
+    }
+
+    flattenPageTarget?.let { target ->
+        FlattenDialog(
+            imagePath = target.processedPath,
+            rotationDegrees = 0,
+            onDismiss = { flattenPageTarget = null },
+            onApply = { field, width ->
+                flattenPageTarget = null
+                viewModel.flattenPage(target.id, field, width)
+            }
+        )
+    }
+
+    textPageTarget?.let { target ->
+        val copiedMsg = stringResource(R.string.text_copied)
+        PageTextDialog(
+            key = "${target.id}_${target.updatedAt}",
+            read = { viewModel.readPageText(target) },
+            onDismiss = { textPageTarget = null },
+            onCopied = {
+                textPageTarget = null
+                scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
+            }
+        )
+    }
+
     splitPageTarget?.let { target ->
         BookSplitDialog(
             imagePath = target.originalPath,
@@ -1051,6 +1123,8 @@ fun DocumentScreen(
             title = document!!.title,
             pages = pagesToExport,
             defaultPageSize = prefs.defaultPageSize,
+            saveFolderUri = prefs.saveFolderUri.ifEmpty { null },
+            saveFolderName = prefs.saveFolderName,
             defaultWatermarkOn = document!!.isIdCard,
             exportEngine = viewModel.exportEngine,
             onDismiss = {
@@ -1059,7 +1133,7 @@ fun DocumentScreen(
                 exportCurrentPageDefault = false
                 exportFormatDefault = ExportFormat.PDF
             },
-            onExportRun = { t, p, opts -> viewModel.runExport(t, p, opts) },
+            onExportRun = { t, p, opts, progress -> viewModel.runExport(t, p, opts, progress) },
             onShowMessage = { msg ->
                 scope.launch { snackbarHostState.showSnackbar(msg) }
             },

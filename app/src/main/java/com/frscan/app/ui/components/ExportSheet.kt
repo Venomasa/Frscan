@@ -41,6 +41,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -66,6 +67,9 @@ import com.frscan.app.engine.ExportOptions
 import com.frscan.app.engine.ExportResult
 import com.frscan.app.engine.MinimalPdfWriter
 import com.frscan.app.engine.PdfExportEngine
+import com.frscan.app.engine.SaveFolderUnavailableException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -80,12 +84,15 @@ fun ExportSheet(
     defaultWatermarkOn: Boolean,
     exportEngine: PdfExportEngine,
     onDismiss: () -> Unit,
-    onExportRun: suspend (String, List<PageEntity>, ExportOptions) -> ExportResult,
+    onExportRun: suspend (String, List<PageEntity>, ExportOptions, (Int, Int) -> Unit) -> ExportResult,
     onShowMessage: (String) -> Unit,
     currentPage: PageEntity? = null,
     currentPageNumber: Int? = null,
     initialCurrentPageOnly: Boolean = false,
-    initialFormat: ExportFormat = ExportFormat.PDF
+    initialFormat: ExportFormat = ExportFormat.PDF,
+    /** Folder chosen in Settings for saved files (a document tree URI), or null for Downloads/Frscan. */
+    saveFolderUri: String? = null,
+    saveFolderName: String? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -137,6 +144,10 @@ fun ExportSheet(
     var lockPasswordVisible by remember { mutableStateOf(false) }
     val lockMissingPassword = format == ExportFormat.PDF && lockEnabled && lockPassword.isEmpty()
 
+    var searchable by remember { mutableStateOf(false) }
+    var exportJob by remember { mutableStateOf<Job?>(null) }
+    var textProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
     var statusText by remember { mutableStateOf<String?>(null) }
     var warningText by remember { mutableStateOf<String?>(null) }
 
@@ -150,8 +161,25 @@ fun ExportSheet(
             watermarkEnabled = watermarkEnabled,
             watermarkText = watermarkText,
             watermarkOpacity = watermarkOpacity,
-            password = lockPassword.takeIf { format == ExportFormat.PDF && lockEnabled && it.isNotEmpty() }
+            password = lockPassword.takeIf { format == ExportFormat.PDF && lockEnabled && it.isNotEmpty() },
+            searchable = format == ExportFormat.PDF && searchable
         )
+    }
+
+    fun textMissingWarning(result: ExportResult): String? =
+        if (result.textMissingPages > 0) {
+            context.getString(R.string.export_text_missing, result.textMissingPages, result.textPages)
+        } else {
+            null
+        }
+
+    /** Runs the export, showing text-reading progress while it lasts. */
+    suspend fun runExport(): ExportResult = try {
+        onExportRun(effectiveTitle, effectivePages, buildOptions()) { done, total ->
+            textProgress = done to total
+        }
+    } finally {
+        textProgress = null
     }
 
     ModalBottomSheet(
@@ -366,6 +394,44 @@ fun ExportSheet(
                 }
             }
 
+            if (format == ExportFormat.PDF) {
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.export_searchable_title),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = stringResource(R.string.export_searchable_desc),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = searchable,
+                        enabled = !isWorking,
+                        onCheckedChange = { searchable = it }
+                    )
+                }
+            }
+
+            textProgress?.let { (done, total) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.reading_text_progress, minOf(done + 1, total), total),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { exportJob?.cancel() }) { Text(stringResource(R.string.export_cancel)) }
+                }
+            }
+
             if (statusText != null) {
                 Text(
                     text = statusText!!,
@@ -384,19 +450,28 @@ fun ExportSheet(
             Spacer(Modifier.height(4.dp))
 
             fun performSaveToDownloads() {
-                scope.launch {
+                exportJob = scope.launch {
                     activeAction = ExportAction.SAVE
                     warningText = null
                     statusText = null
                     runCatching {
-                        val result = onExportRun(effectiveTitle, effectivePages, buildOptions())
-                        val saved = exportEngine.saveToDownloads(result)
+                        val result = runExport()
+                        val saved = if (saveFolderUri != null) {
+                            exportEngine.saveToFolder(result, saveFolderUri)
+                        } else {
+                            exportEngine.saveToDownloads(result)
+                        }
                         val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
                         if (result.targetExceededWarning) {
                             warningText = context.getString(R.string.target_exceeded_warning, sizeStr)
                         }
+                        textMissingWarning(result)?.let { warningText = it }
                         if (saved.isNotEmpty()) {
-                            val savedMsg = if (saved.size == 1) {
+                            val savedMsg = if (saveFolderUri != null) {
+                                context.resources.getQuantityString(
+                                    R.plurals.saved_to_folder, saved.size, saved.size, saveFolderName ?: "", sizeStr
+                                )
+                            } else if (saved.size == 1) {
                                 context.getString(R.string.saved_to_downloads, saved.first(), sizeStr)
                             } else {
                                 context.resources.getQuantityString(R.plurals.saved_multiple_to_downloads, saved.size, saved.size, sizeStr)
@@ -406,8 +481,12 @@ fun ExportSheet(
                         } else {
                             warningText = context.getString(R.string.export_failed)
                         }
-                    }.onFailure {
-                        warningText = context.getString(R.string.export_failed)
+                    }.onFailure { e ->
+                        if (e !is CancellationException) {
+                            warningText = context.getString(
+                                if (e is SaveFolderUnavailableException) R.string.save_folder_unavailable else R.string.export_failed
+                            )
+                        }
                     }
                     activeAction = null
                 }
@@ -430,7 +509,7 @@ fun ExportSheet(
                 OutlinedButton(
                     enabled = !isWorking && effectivePages.isNotEmpty() && !lockMissingPassword,
                     onClick = {
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && saveFolderUri == null) {
                             val granted = ContextCompat.checkSelfPermission(
                                 context,
                                 Manifest.permission.WRITE_EXTERNAL_STORAGE
@@ -457,6 +536,7 @@ fun ExportSheet(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         if (activeAction == ExportAction.SAVE) stringResource(R.string.exporting)
+                        else if (saveFolderUri != null) stringResource(R.string.save_to_folder_short)
                         else stringResource(R.string.save_to_downloads)
                     )
                 }
@@ -464,24 +544,25 @@ fun ExportSheet(
                 Button(
                     enabled = !isWorking && effectivePages.isNotEmpty() && !lockMissingPassword,
                     onClick = {
-                        scope.launch {
+                        exportJob = scope.launch {
                             activeAction = ExportAction.SHARE
                             warningText = null
                             statusText = null
                             runCatching {
-                                val result = onExportRun(effectiveTitle, effectivePages, buildOptions())
+                                val result = runExport()
                                 val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
                                 statusText = context.getString(R.string.export_ready_size, sizeStr)
                                 if (result.targetExceededWarning) {
                                     warningText = context.getString(R.string.target_exceeded_warning, sizeStr)
                                 }
+                                textMissingWarning(result)?.let { warningText = it }
                                 val shareIntent = exportEngine.buildShareIntent(
                                     result,
                                     context.getString(R.string.export_share)
                                 )
                                 context.startActivity(shareIntent)
-                            }.onFailure {
-                                warningText = context.getString(R.string.export_failed)
+                            }.onFailure { e ->
+                                if (e !is CancellationException) warningText = context.getString(R.string.export_failed)
                             }
                             activeAction = null
                         }
