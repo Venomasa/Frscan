@@ -79,8 +79,8 @@
     <!-- ID Card Mode -->
     <string name="id_card_sheet_title">وضع البطاقة (الوجهان)</string>
     <string name="id_card_sheet_subtitle">يجمع الوجه الأمامي والخلفي في صفحة A4 واحدة جاهزة للطباعة أو الإرسال.</string>
-    <string name="id_front_label">1. الوجه الأمامي</string>
-    <string name="id_back_label">2. الوجه الخلفي</string>
+    <string name="id_front_label">١. الوجه الأمامي</string>
+    <string name="id_back_label">٢. الوجه الخلفي</string>
     <string name="scan_front">تصوير الوجه الأمامي</string>
     <string name="scan_back">تصوير الوجه الخلفي</string>
     <string name="retake">إعادة</string>
@@ -192,6 +192,8 @@
     <string name="checking_updates">جارٍ فحص التحديثات…</string>
     <string name="up_to_date">أنت تستخدم أحدث إصدار (v%s)</string>
     <string name="update_check_failed">تعذر الاتصال بـ GitHub. تحقق من اتصال الإنترنت.</string>
+    <string name="updated_just_now">الآن</string>
+    <string name="update_check_server_error">GitHub لا يستجيب الآن. حاول مرة أخرى بعد بضع دقائق.</string>
     <string name="update_available_title">تحديث جديد متاح</string>
     <string name="update_whats_new">ما الجديد في هذا الإصدار</string>
     <string name="update_now">تحديث الآن</string>
@@ -208,6 +210,7 @@
     <string name="redact_pixelate">تمويه</string>
     <string name="redact_instruction">اسحب فوق أي رقم أو نص حساس لإخفائه نهائياً</string>
     <string name="undo">تراجع</string>
+    <string name="as_captured">كما التُقطت</string>
     <string name="clear_all">مسح الكل</string>
 
     <!-- Book Spread Split -->
@@ -407,9 +410,9 @@
     <string name="tool_text">نص</string>
     <string name="tool_signature">توقيع</string>
     <string name="trash_title">سلة المحذوفات</string>
-    <string name="trash_hint">تبقى المستندات المحذوفة هنا 30 يومًا ثم تُحذف نهائيًا.</string>
+    <string name="trash_hint">تبقى المستندات المحذوفة هنا ٣٠ يومًا ثم تُحذف نهائيًا.</string>
     <string name="trash_empty_title">سلة المحذوفات فارغة</string>
-    <string name="trash_empty_message">تبقى المستندات المحذوفة هنا 30 يومًا لتتمكن من استعادتها.</string>
+    <string name="trash_empty_message">تبقى المستندات المحذوفة هنا ٣٠ يومًا لتتمكن من استعادتها.</string>
     <string name="trash_empty_action">إفراغ السلة</string>
     <string name="trash_empty_confirm_title">إفراغ سلة المحذوفات؟</string>
     <string name="trash_empty_confirm_message">سيتم حذف كل المستندات الموجودة في السلة نهائيًا ولا يمكن التراجع عن ذلك.</string>

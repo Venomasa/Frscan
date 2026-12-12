@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
-    <img src="https://img.shields.io/badge/Download-APK%2011.82%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Download-APK%2011.83%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.9.0-0F172A?style=flat-square" alt="Version 1.9.0" />
+  <img src="https://img.shields.io/badge/Version-1.9.1-0F172A?style=flat-square" alt="Version 1.9.1" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />

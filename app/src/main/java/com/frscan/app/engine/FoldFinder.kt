@@ -21,6 +21,9 @@ object FoldFinder {
     const val MIN_RATIO = 0.25f
     const val MAX_RATIO = 0.75f
 
+    /** Pictures taller than this times their width start the divider in the middle. */
+    const val PORTRAIT_RATIO = 1.15f
+
     // Cue weights, tuned on half of the held-out spreads and checked on the other half
     @Volatile internal var textWeight = 3f
     @Volatile internal var shadeWeight = 3f
@@ -38,6 +41,8 @@ object FoldFinder {
     /** As [suggestSplit] for ARGB rows supplied one at a time by [readRow] (row index, out). */
     fun suggestSplit(width: Int, height: Int, readRow: (Int, IntArray) -> Unit): Float {
         if (width < 40 || height < 40) return 0.5f
+        // A tall picture is one page, not an open book: a column gap there is no fold
+        if (height > width * PORTRAIT_RATIO) return 0.5f
         val s = WORK_LONG.toFloat() / max(width, height)
         val w = max(32, (width * s).roundToInt()).coerceAtMost(width)
         val h = max(32, (height * s).roundToInt()).coerceAtMost(height)

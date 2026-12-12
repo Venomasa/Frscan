@@ -223,8 +223,11 @@ fun SettingsScreen(
                 UpdateCheckOutcome.UpToDate -> snackbarHostState.showSnackbar(
                     context.getString(R.string.up_to_date, BuildConfig.VERSION_NAME)
                 )
-                UpdateCheckOutcome.Failed -> snackbarHostState.showSnackbar(
-                    context.getString(R.string.update_check_failed)
+                is UpdateCheckOutcome.Failed -> snackbarHostState.showSnackbar(
+                    context.getString(
+                        if (outcome.reachedServer) R.string.update_check_server_error
+                        else R.string.update_check_failed
+                    )
                 )
             }
         }

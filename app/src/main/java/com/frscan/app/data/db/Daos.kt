@@ -97,8 +97,9 @@ interface DocumentDao {
     @Query("UPDATE documents SET title = :title, updatedAt = :updatedAt WHERE id = :docId")
     suspend fun rename(docId: Long, title: String, updatedAt: Long)
 
-    @Query("UPDATE documents SET folderId = :folderId, updatedAt = :updatedAt WHERE id = :docId")
-    suspend fun moveToFolder(docId: Long, folderId: Long?, updatedAt: Long)
+    /** Filing a document is not an edit: its "last modified" time and sort position stay. */
+    @Query("UPDATE documents SET folderId = :folderId WHERE id = :docId")
+    suspend fun moveToFolder(docId: Long, folderId: Long?)
 
     @Query("UPDATE documents SET updatedAt = :updatedAt WHERE id = :docId")
     suspend fun touch(docId: Long, updatedAt: Long)

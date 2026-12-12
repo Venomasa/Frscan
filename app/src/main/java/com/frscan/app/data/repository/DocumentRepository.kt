@@ -845,7 +845,7 @@ class DocumentRepository(
     }
 
     suspend fun moveDocument(docId: Long, folderId: Long?) = withContext(Dispatchers.IO) {
-        documentDao.moveToFolder(docId, folderId, System.currentTimeMillis())
+        documentDao.moveToFolder(docId, folderId)
     }
 
     /** Moves a document to the trash; its files stay until it is emptied or expires. */

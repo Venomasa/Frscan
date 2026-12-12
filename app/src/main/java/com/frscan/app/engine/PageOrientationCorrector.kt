@@ -92,6 +92,8 @@ class PageOrientationCorrector(private val context: Context) {
             if (turned.orientation == TextOrientation.NO_TEXT) return 0
             var confidence90: Int? = null
             var confidence270: Int? = null
+            var letters90 = 0
+            var letters270 = 0
             val band = turned.ocrBand
             synchronized(ocrLock) {
                 val api = engine()
@@ -99,10 +101,14 @@ class PageOrientationCorrector(private val context: Context) {
                     val sample = cropColumnsTurned(page, TextBand(band.top + x0, band.bottom + x0), scale)
                     if (sample != null) {
                         try {
-                            confidence90 = readConfidence(api, sample)
+                            val read90 = readSample(api, sample)
+                            confidence90 = read90.confidence
+                            letters90 = read90.letters
                             val flipped = rotate(sample, 180f)
                             try {
-                                confidence270 = readConfidence(api, flipped)
+                                val read270 = readSample(api, flipped)
+                                confidence270 = read270.confidence
+                                letters270 = read270.letters
                             } finally {
                                 flipped.recycle()
                             }
@@ -112,7 +118,7 @@ class PageOrientationCorrector(private val context: Context) {
                     }
                 }
             }
-            return OcrOrientationRule.chooseSideways(confidence90, confidence270)
+            return OcrOrientationRule.chooseSideways(confidence90, confidence270, letters90, letters270)
         }
 
         /** [analysis] covers the sheet as captured; its rows are page rows from [y0]. */
@@ -128,14 +134,14 @@ class PageOrientationCorrector(private val context: Context) {
                 val api = engine() ?: return false
                 val sample = cropSample(page, TextBand(band.top + y0, band.bottom + y0), scale) ?: return false
                 try {
-                    val confidenceAsIs = readConfidence(api, sample)
+                    val asIs = readSample(api, sample)
                     val rotated = rotate(sample, 180f)
-                    val confidenceRotated = try {
-                        readConfidence(api, rotated)
+                    val turned = try {
+                        readSample(api, rotated)
                     } finally {
                         rotated.recycle()
                     }
-                    return OcrOrientationRule.shouldRotate180(confidenceAsIs, confidenceRotated)
+                    return OcrOrientationRule.shouldRotate180(asIs.confidence, turned.confidence, turned.letters)
                 } finally {
                     sample.recycle()
                 }
@@ -169,12 +175,14 @@ class PageOrientationCorrector(private val context: Context) {
         }
     }
 
-    private fun readConfidence(api: TessBaseAPI, bitmap: Bitmap): Int {
+    private class OcrRead(val confidence: Int, val letters: Int)
+
+    private fun readSample(api: TessBaseAPI, bitmap: Bitmap): OcrRead {
         api.setImage(bitmap)
-        api.getUTF8Text() // runs recognition
+        val text = api.getUTF8Text().orEmpty() // runs recognition
         val confidence = api.meanConfidence()
         api.clear()
-        return confidence
+        return OcrRead(confidence, text.count { it.isLetter() })
     }
 
     /** Crops the OCR band from the full-resolution page, capped to [OCR_MAX_WIDTH] wide. */

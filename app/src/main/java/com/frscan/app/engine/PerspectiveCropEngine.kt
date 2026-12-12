@@ -32,11 +32,49 @@ data class NormalizedQuad(
         bottomLeftX = safeCoord(bottomLeftX, 0.06f),
         bottomLeftY = safeCoord(bottomLeftY, 0.94f)
     )
+
+    companion object {
+        /** The whole image: where Manual Crop starts, so Apply without dragging never cuts anything off. */
+        val FULL = NormalizedQuad(
+            topLeftX = 0f, topLeftY = 0f,
+            topRightX = 1f, topRightY = 0f,
+            bottomRightX = 1f, bottomRightY = 1f,
+            bottomLeftX = 0f, bottomLeftY = 1f
+        )
+    }
 }
 
 object PerspectiveCropEngine {
 
     const val MAX_WARP_DIMENSION = 3200
+
+    /** A sheet found by detection is offered as the crop start only inside this share of the frame. */
+    const val MIN_START_AREA = 0.15f
+    const val MAX_START_AREA = 0.85f
+
+    /** Area of [quad] as a share of the whole image (shoelace formula on normalised corners). */
+    fun quadArea(quad: NormalizedQuad): Float {
+        val q = quad.clamped()
+        val xs = floatArrayOf(q.topLeftX, q.topRightX, q.bottomRightX, q.bottomLeftX)
+        val ys = floatArrayOf(q.topLeftY, q.topRightY, q.bottomRightY, q.bottomLeftY)
+        var sum = 0f
+        for (i in 0 until 4) {
+            val j = (i + 1) % 4
+            sum += xs[i] * ys[j] - xs[j] * ys[i]
+        }
+        return kotlin.math.abs(sum) / 2f
+    }
+
+    /**
+     * Where Manual Crop starts on a photo that was not cropped yet: the [detected] sheet when it
+     * is a clear sheet inside a larger photo, otherwise the whole image (never a guess that could
+     * cut off part of an already cropped page).
+     */
+    fun startingQuad(detected: NormalizedQuad?): NormalizedQuad {
+        if (detected == null || !isValidClockwiseConvexQuad(detected)) return NormalizedQuad.FULL
+        val area = quadArea(detected)
+        return if (area in MIN_START_AREA..MAX_START_AREA) detected.clamped() else NormalizedQuad.FULL
+    }
 
     /**
      * Pure geometry check: verifies the 4 corners form a strictly clockwise convex quad

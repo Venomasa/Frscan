@@ -128,6 +128,7 @@ import com.frscan.app.data.prefs.ImportCleanMode
 import com.frscan.app.data.prefs.ImportCleanMode.Companion.rememberedAutoClean
 import com.frscan.app.data.prefs.ScannerMode
 import com.frscan.app.data.storage.ScanFileStorage
+import com.frscan.app.engine.RelativeTime
 import com.frscan.app.engine.ScannerLauncher
 import com.frscan.app.ui.prepareExternalLaunch
 import com.frscan.app.ui.components.ExportSheet
@@ -1079,11 +1080,16 @@ private fun DocumentListCard(
                     )
                 }
                 val pagesText = pluralStringResource(R.plurals.pages_count, doc.pageCount, doc.pageCount)
-                val dateStr = DateUtils.getRelativeTimeSpanString(
-                    doc.updatedAt,
-                    System.currentTimeMillis(),
-                    DateUtils.MINUTE_IN_MILLIS
-                ).toString()
+                val now = System.currentTimeMillis()
+                val dateStr = if (RelativeTime.isJustNow(doc.updatedAt, now)) {
+                    stringResource(R.string.updated_just_now)
+                } else {
+                    DateUtils.getRelativeTimeSpanString(
+                        doc.updatedAt,
+                        now,
+                        DateUtils.MINUTE_IN_MILLIS
+                    ).toString()
+                }
                 Text(
                     text = "$pagesText • $dateStr",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1312,7 +1318,7 @@ private fun MergeDocumentsDialog(
     onDismiss: () -> Unit
 ) {
     var selectedIds by remember { mutableStateOf(listOf<Long>()) }
-    var title by remember(anchorDoc.id) { mutableStateOf("${anchorDoc.title} +") }
+    var title by remember(anchorDoc.id) { mutableStateOf(anchorDoc.title) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

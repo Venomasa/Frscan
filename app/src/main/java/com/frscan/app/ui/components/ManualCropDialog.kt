@@ -58,8 +58,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.frscan.app.R
+import com.frscan.app.engine.AutoDocumentDetector
 import com.frscan.app.engine.ImageFilterEngine
 import com.frscan.app.engine.NormalizedQuad
+import com.frscan.app.engine.PerspectiveCropEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.hypot
@@ -122,7 +124,8 @@ internal fun rememberDecodedPreviewBitmap(
 fun ManualCropDialog(
     imagePath: String,
     rotationDegrees: Int,
-    initialQuad: NormalizedQuad = NormalizedQuad(),
+    initialQuad: NormalizedQuad = NormalizedQuad.FULL,
+    findSheet: Boolean = false,
     onDismiss: () -> Unit,
     onApplyCrop: (NormalizedQuad) -> Unit
 ) {
@@ -130,6 +133,18 @@ fun ManualCropDialog(
     val previewBitmap = previewState.bitmap
 
     var quad by remember(imagePath, initialQuad) { mutableStateOf(initialQuad) }
+    // Reset target: the detected sheet on an uncropped photo, else where the crop started
+    var startQuad by remember(imagePath, initialQuad) { mutableStateOf(initialQuad) }
+    LaunchedEffect(previewBitmap, findSheet) {
+        val bmp = previewBitmap ?: return@LaunchedEffect
+        if (!findSheet) return@LaunchedEffect
+        val found = withContext(Dispatchers.Default) {
+            runCatching { if (bmp.isRecycled) null else AutoDocumentDetector.detectDocumentQuad(bmp) }.getOrNull()
+        }
+        val start = PerspectiveCropEngine.startingQuad(found)
+        if (quad == startQuad) quad = start // only if the user has not dragged yet
+        startQuad = start
+    }
     var activeHandle by remember { mutableIntStateOf(-1) }
 
     Dialog(
@@ -168,12 +183,7 @@ fun ManualCropDialog(
                     Row {
                         IconButton(
                             onClick = {
-                                quad = NormalizedQuad(
-                                    topLeftX = 0f, topLeftY = 0f,
-                                    topRightX = 1f, topRightY = 0f,
-                                    bottomRightX = 1f, bottomRightY = 1f,
-                                    bottomLeftX = 0f, bottomLeftY = 1f
-                                )
+                                quad = NormalizedQuad.FULL
                             }
                         ) {
                             Icon(
@@ -182,7 +192,7 @@ fun ManualCropDialog(
                                 tint = Color.White
                             )
                         }
-                        IconButton(onClick = { quad = initialQuad }) {
+                        IconButton(onClick = { quad = startQuad }) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = stringResource(R.string.reset),

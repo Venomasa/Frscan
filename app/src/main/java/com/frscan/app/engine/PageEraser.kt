@@ -120,6 +120,8 @@ object PageEraser {
     internal fun fill(px: IntArray, w: Int, h: Int, mask: BooleanArray, maxWorkPixels: Int = MAX_WORK_PIXELS) {
         if (mask.none { it }) return
         if (mask.all { it }) return // nothing to fill from
+        // Fill from the paper only: print next to the brush would smear in as grey ghost text
+        val source = paperSources(px, w, h, mask)
         val f = max(1, ceil(sqrt(w.toDouble() * h / maxWorkPixels)).toInt())
         val bw = (w + f - 1) / f
         val bh = (h + f - 1) / f
@@ -131,7 +133,7 @@ object PageEraser {
             val by = y / f
             for (x in 0 until w) {
                 val i = y * w + x
-                if (mask[i]) continue
+                if (!source[i]) continue
                 val c = px[i]
                 val k = (by * bw + x / f) * 4
                 level[k] += ((c ushr 16) and 0xFF).toFloat()
@@ -213,6 +215,54 @@ object PageEraser {
             val b = sample(base, bw, bh, sx, sy, 2).toInt().coerceIn(0, 255)
             px[i] = (px[i] and (0xFF shl 24)) or (r shl 16) or (g shl 8) or b
         }
+    }
+
+    /** Ink darker than this share of the local paper brightness never feeds the fill. */
+    internal const val INK_RATIO = 0.72f
+
+    /**
+     * Unmasked pixels that look like paper: at least [INK_RATIO] of the brightest unmasked pixel
+     * in their neighbourhood (blocks, 3 x 3 dilated), so shading and tinted paper still count but
+     * text and lines do not. Falls back to every unmasked pixel when almost none qualify (a dark
+     * photo, a solid colour), so the fill always has something to work from.
+     */
+    internal fun paperSources(px: IntArray, w: Int, h: Int, mask: BooleanArray): BooleanArray {
+        val cell = max(8, min(w, h) / 12)
+        val gw = (w + cell - 1) / cell
+        val gh = (h + cell - 1) / cell
+        val lum = IntArray(w * h)
+        val grid = IntArray(gw * gh)
+        var unmasked = 0
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            if (mask[i]) continue
+            unmasked++
+            val c = px[i]
+            val l = (((c ushr 16) and 0xFF) * 299 + ((c ushr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
+            lum[i] = l
+            val g = (y / cell) * gw + x / cell
+            if (l > grid[g]) grid[g] = l
+        }
+        val local = IntArray(gw * gh)
+        for (gy in 0 until gh) for (gx in 0 until gw) {
+            var m = 0
+            for (dy in -1..1) for (dx in -1..1) {
+                val ny = gy + dy
+                val nx = gx + dx
+                if (ny in 0 until gh && nx in 0 until gw) m = max(m, grid[ny * gw + nx])
+            }
+            local[gy * gw + gx] = m
+        }
+        var kept = 0
+        val source = BooleanArray(w * h) { i ->
+            if (mask[i]) {
+                false
+            } else {
+                val paper = local[((i / w) / cell) * gw + (i % w) / cell]
+                (lum[i] >= paper * INK_RATIO).also { if (it) kept++ }
+            }
+        }
+        return if (kept * 100 < unmasked) BooleanArray(w * h) { !mask[it] } else source
     }
 
     private fun sample(v: FloatArray, w: Int, h: Int, x: Float, y: Float, c: Int): Float {

@@ -85,6 +85,8 @@ data class UserPrefsState(
     val lastAutoBackupMs: Long = 0L,
     /** When the last automatic backup attempt failed; 0 once one succeeds. */
     val autoBackupFailedMs: Long = 0L,
+    /** Book Split page order last used (true: right page first); null follows the app language. */
+    val bookSplitRightFirst: Boolean? = null,
     val isLoaded: Boolean = false
 )
 
@@ -117,6 +119,7 @@ class UserPreferences(private val context: Context) {
         val AUTO_FIX_ORIENTATION = booleanPreferencesKey("auto_fix_orientation")
         val IMPORT_CLEAN_MODE = stringPreferencesKey("import_clean_mode")
         val DOCUMENT_SORT = stringPreferencesKey("document_sort")
+        val BOOK_SPLIT_RIGHT_FIRST = booleanPreferencesKey("book_split_right_first")
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
@@ -164,6 +167,7 @@ class UserPreferences(private val context: Context) {
                 autoBackupDays = (prefs[Keys.AUTO_BACKUP_DAYS] ?: 0).coerceIn(0, 365),
                 lastAutoBackupMs = prefs[Keys.LAST_AUTO_BACKUP_MS] ?: 0L,
                 autoBackupFailedMs = prefs[Keys.AUTO_BACKUP_FAILED_MS] ?: 0L,
+                bookSplitRightFirst = prefs[Keys.BOOK_SPLIT_RIGHT_FIRST],
                 isLoaded = true
             )
         }
@@ -198,6 +202,10 @@ class UserPreferences(private val context: Context) {
 
     suspend fun setImportCleanMode(mode: ImportCleanMode) {
         context.dataStore.edit { it[Keys.IMPORT_CLEAN_MODE] = mode.name }
+    }
+
+    suspend fun setBookSplitRightFirst(rightFirst: Boolean) {
+        context.dataStore.edit { it[Keys.BOOK_SPLIT_RIGHT_FIRST] = rightFirst }
     }
 
     suspend fun setDocumentSort(sort: DocumentSort) {

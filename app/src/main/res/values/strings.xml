@@ -185,6 +185,8 @@
     <string name="checking_updates">Checking for updates…</string>
     <string name="up_to_date">You are on the latest version (v%s)</string>
     <string name="update_check_failed">Could not reach GitHub. Check your internet connection.</string>
+    <string name="updated_just_now">Just now</string>
+    <string name="update_check_server_error">GitHub is not answering right now. Try again in a few minutes.</string>
     <string name="update_available_title">Update Available</string>
     <string name="update_whats_new">Release Notes</string>
     <string name="update_now">Update Now</string>
@@ -201,6 +203,7 @@
     <string name="redact_pixelate">Blur / Pixelate</string>
     <string name="redact_instruction">Drag over any sensitive text or number to hide it permanently</string>
     <string name="undo">Undo</string>
+    <string name="as_captured">As captured</string>
     <string name="clear_all">Clear all</string>
 
     <!-- Book Spread Split -->

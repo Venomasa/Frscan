@@ -67,12 +67,13 @@ fun BookSplitDialog(
     imagePath: String,
     rotationDegrees: Int,
     onDismiss: () -> Unit,
+    rightFirst: Boolean? = null,
     onApplySplit: (splitRatio: Float, rtlOrder: Boolean) -> Unit
 ) {
     val previewState = rememberDecodedPreviewBitmap(imagePath, rotationDegrees)
     val previewBitmap = previewState.bitmap
 
-    val defaultRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val defaultRtl = rightFirst ?: (LocalLayoutDirection.current == LayoutDirection.Rtl)
     var rtlOrder by remember { mutableStateOf(defaultRtl) }
     var splitRatio by remember { mutableFloatStateOf(0.5f) }
     // The line starts on the fold found in the page (middle until then); a drag keeps the user's choice
@@ -262,11 +263,12 @@ fun BookSplitDialog(
                     Button(
                         enabled = previewBitmap != null && !previewBitmap.isRecycled,
                         onClick = { onApplySplit(splitRatio, rtlOrder) },
-                        modifier = Modifier.weight(1f)
+                        // Wider than Cancel so the label stays on one line
+                        modifier = Modifier.weight(1.5f)
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.split_apply))
+                        Text(stringResource(R.string.split_apply), maxLines = 1)
                     }
                 }
             }

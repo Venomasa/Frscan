@@ -19,8 +19,21 @@ data class TextWord(
 /** A line of words in reading order; [paragraphStart] marks the first line of a paragraph. */
 data class TextLine(val words: List<TextWord>, val paragraphStart: Boolean = false)
 
-/** Text recognised on one page. */
-data class PageText(val lines: List<TextLine>) {
+/**
+ * Text recognised on one page. Word boxes are in the reading frame: when the page image is stored
+ * upside down and was read turned ([turned180]), boxes, line order and gaps follow the upright text;
+ * [inImageFrame] maps them back onto the stored image (what the PDF text layer needs).
+ */
+data class PageText(val lines: List<TextLine>, val turned180: Boolean = false) {
+
+    fun inImageFrame(): PageText = if (!turned180) this else PageText(
+        lines.map { line ->
+            line.copy(words = line.words.map { w ->
+                w.copy(x0 = 1f - w.x1, y0 = 1f - w.y1, x1 = 1f - w.x0, y1 = 1f - w.y0)
+            })
+        },
+        turned180 = false
+    )
 
     val isEmpty: Boolean get() = lines.none { line -> line.words.any { it.text.isNotBlank() } }
 
@@ -102,17 +115,51 @@ object PageTextCleaner {
             out += if (carry) line.copy(paragraphStart = true) else line
             carry = false
         }
-        return PageText(out)
+        return PageText(out, text.turned180)
+    }
+}
+
+/**
+ * Decides whether a page that read poorly should be read again turned 180 degrees, and which
+ * reading to keep (pure Kotlin, unit-tested). Pages left upside down (the user undid the turn, or
+ * the import check was off) otherwise give a searchable PDF and copied text full of noise.
+ */
+object TextReadingChoice {
+    /** Readings with fewer letters than this, or a lower mean word confidence, are retried turned. */
+    const val RETRY_BELOW_LETTERS = 40
+    const val RETRY_BELOW_CONFIDENCE = 70
+
+    /** The turned reading must score this much higher to be kept. */
+    const val TURNED_GAIN = 1.5f
+
+    private fun letters(w: TextWord) = w.text.count { it.isLetter() }
+
+    /** Letters weighted by word confidence: grows with real, confidently read text. */
+    fun score(text: PageText): Float =
+        text.lines.sumOf { line -> line.words.sumOf { w -> letters(w) * w.confidence.toDouble() / 100.0 } }.toFloat()
+
+    fun worthRetrying(text: PageText): Boolean {
+        val words = text.lines.flatMap { it.words }
+        val letterCount = words.sumOf { letters(it) }
+        if (letterCount < RETRY_BELOW_LETTERS) return true
+        val weighted = words.sumOf { letters(it) * it.confidence.toDouble() }
+        return weighted / letterCount < RETRY_BELOW_CONFIDENCE
+    }
+
+    fun preferTurned(asIs: PageText, turned: PageText): Boolean {
+        val turnedScore = score(turned)
+        return turnedScore >= RETRY_BELOW_LETTERS / 2f && turnedScore >= score(asIs) * TURNED_GAIN
     }
 }
 
 /** Compact text format for the recognised-text cache (pure Kotlin, unit-tested). */
 object PageTextCodec {
     private const val HEADER = "frscan-text 1"
+    private const val HEADER_TURNED = "frscan-text 1 r180"
     private const val SEP = '\u001F'
 
     fun encode(text: PageText): String {
-        val sb = StringBuilder(HEADER).append('\n')
+        val sb = StringBuilder(if (text.turned180) HEADER_TURNED else HEADER).append('\n')
         for (line in text.lines) {
             sb.append(if (line.paragraphStart) 'P' else 'L')
             for (w in line.words) {
@@ -129,7 +176,8 @@ object PageTextCodec {
     /** Null when [raw] is not in this format. */
     fun decode(raw: String): PageText? {
         val rows = raw.split('\n')
-        if (rows.firstOrNull() != HEADER) return null
+        val header = rows.firstOrNull()
+        if (header != HEADER && header != HEADER_TURNED) return null
         val lines = ArrayList<TextLine>()
         for (row in rows.drop(1)) {
             if (row.isEmpty()) continue
@@ -149,7 +197,7 @@ object PageTextCodec {
             }
             lines += TextLine(words, parts[0] == "P")
         }
-        return PageText(lines)
+        return PageText(lines, turned180 = header == HEADER_TURNED)
     }
 }
 
@@ -266,7 +314,8 @@ object PdfTextLayer {
     fun contentOps(text: PageText, drawX: Float, drawY: Float, drawW: Float, drawH: Float): String {
         if (text.isEmpty) return ""
         val sb = StringBuilder("BT\n3 Tr\n")
-        for (line in text.lines) {
+        // Boxes must sit on the stored image, also for a page that was read turned
+        for (line in text.inImageFrame().lines) {
             val words = line.words.filter { it.text.isNotBlank() && it.x1 > it.x0 && it.y1 > it.y0 }
             for ((i, w) in words.withIndex()) {
                 // A trailing space keeps words apart when the text is copied

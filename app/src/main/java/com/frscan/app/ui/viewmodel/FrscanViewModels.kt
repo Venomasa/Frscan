@@ -555,6 +555,8 @@ class DocumentViewModel(
     }
 
     fun splitPage(pageId: Long, splitRatio: Float, rtlOrder: Boolean) {
+        // The next split starts with the same page order (Arabic books on an English phone and back)
+        viewModelScope.launch { runCatching { preferences.setBookSplitRightFirst(rtlOrder) } }
         runSerializedMutation { failIfNot(repository.splitPageIntoTwo(pageId, splitRatio, rtlOrder)) }
     }
 

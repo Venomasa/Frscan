@@ -150,12 +150,17 @@ class PdfExportEngine(
                 (bytes[2].toInt() and 0xFF) == 0xFF
         }
 
+        /**
+         * Human-readable size for the UI. Wrapped in a left-to-right isolate (U+2066 .. U+2069) so
+         * Arabic sentences show "7.55 MB" and not "MB 7.55".
+         */
         fun formatBytes(bytes: Long): String {
-            return when {
+            val text = when {
                 bytes < 1024 -> "$bytes B"
                 bytes < 1024 * 1024 -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
                 else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
             }
+            return "\u2066$text\u2069"
         }
     }
 
@@ -533,6 +538,17 @@ class PdfExportEngine(
         return Intent.createChooser(baseIntent, chooserTitle).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+    }
+
+    /**
+     * Deletes the cache copy of an export once it was saved elsewhere (sharing still needs it,
+     * so only Save calls this). Only folders inside the exports cache are removed.
+     */
+    suspend fun discard(result: ExportResult) = withContext(Dispatchers.IO) {
+        val root = runCatching { storage.exportsCacheDir.canonicalFile }.getOrNull() ?: return@withContext
+        result.files.mapNotNull { it.parentFile?.canonicalFile }.distinct()
+            .filter { it.parentFile == root }
+            .forEach { runCatching { it.deleteRecursively() } }
     }
 
     suspend fun saveToDownloads(result: ExportResult): List<String> = withContext(Dispatchers.IO) {

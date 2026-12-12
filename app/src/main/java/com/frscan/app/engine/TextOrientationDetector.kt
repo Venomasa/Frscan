@@ -72,6 +72,12 @@ object TextOrientationDetector {
     private const val OCR_WINDOW_LINES = 4
 
     /**
+     * Print covers well under a third of a sheet; solid patterns (checkerboards, tiles, dark
+     * graphics) cover far more and only look like text lines to the profile vote.
+     */
+    const val MAX_TEXT_INK_FRACTION = 0.35f
+
+    /**
      * Converts 8-bit luminance into an ink mask, dividing every pixel by a smooth local
      * paper-brightness estimate so shadows and uneven lighting do not become "ink".
      */
@@ -402,6 +408,7 @@ object TextOrientationDetector {
         var total = 0
         for (i in 0 until width * height) if (ink[i]) total++
         if (total == 0) return noText(0f)
+        if (total > width.toLong() * height * MAX_TEXT_INK_FRACTION) return noText(0f)
         val stride = max(1, ceil(total / MAX_INK_SAMPLES.toDouble()).toInt())
         val count = (total + stride - 1) / stride
         val xs = IntArray(count)
@@ -650,6 +657,9 @@ object OcrOrientationRule {
     const val MIN_SIDEWAYS_CONFIDENCE = 40
     const val MIN_SIDEWAYS_GAIN = 8
 
+    /** The winning reading must contain real letters: OCR on patterns can report high confidence on noise. */
+    const val MIN_LETTERS = 8
+
     /**
      * For a page whose text runs vertically: returns 90 or 270 (clockwise turn that makes it
      * upright) or 0 when OCR is unavailable or reads both ways about equally. [confidence90] /
@@ -657,16 +667,24 @@ object OcrOrientationRule {
      * score is not used here: on table-heavy pages it often points the wrong way, and a wrong
      * guess leaves the page upside down.
      */
-    fun chooseSideways(confidence90: Int?, confidence270: Int?): Int {
+    fun chooseSideways(
+        confidence90: Int?,
+        confidence270: Int?,
+        letters90: Int = MIN_LETTERS,
+        letters270: Int = MIN_LETTERS
+    ): Int {
         if (confidence90 == null || confidence270 == null) return 0
         val best = max(confidence90, confidence270)
         if (best < MIN_SIDEWAYS_CONFIDENCE || abs(confidence90 - confidence270) < MIN_SIDEWAYS_GAIN) return 0
-        return if (confidence90 >= confidence270) 90 else 270
+        val turn = if (confidence90 >= confidence270) 90 else 270
+        val letters = if (turn == 90) letters90 else letters270
+        return if (letters >= MIN_LETTERS) turn else 0
     }
 
     /** True when the 180-degree rotated sample reads clearly better than the page as captured. */
-    fun shouldRotate180(confidenceAsIs: Int, confidenceRotated: Int): Boolean {
+    fun shouldRotate180(confidenceAsIs: Int, confidenceRotated: Int, lettersRotated: Int = MIN_LETTERS): Boolean {
         return confidenceRotated >= MIN_ROTATED_CONFIDENCE &&
-            confidenceRotated - confidenceAsIs >= MIN_CONFIDENCE_GAIN
+            confidenceRotated - confidenceAsIs >= MIN_CONFIDENCE_GAIN &&
+            lettersRotated >= MIN_LETTERS
     }
 }

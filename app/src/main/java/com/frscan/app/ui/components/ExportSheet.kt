@@ -70,7 +70,9 @@ import com.frscan.app.engine.PdfExportEngine
 import com.frscan.app.engine.SaveFolderUnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private enum class ExportAction { SAVE, SHARE }
@@ -456,10 +458,15 @@ fun ExportSheet(
                     statusText = null
                     runCatching {
                         val result = runExport()
-                        val saved = if (saveFolderUri != null) {
-                            exportEngine.saveToFolder(result, saveFolderUri)
-                        } else {
-                            exportEngine.saveToDownloads(result)
+                        val saved = try {
+                            if (saveFolderUri != null) {
+                                exportEngine.saveToFolder(result, saveFolderUri)
+                            } else {
+                                exportEngine.saveToDownloads(result)
+                            }
+                        } finally {
+                            // The saved copy is all that is needed; never leave a second one in the cache
+                            withContext(NonCancellable) { exportEngine.discard(result) }
                         }
                         val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
                         if (result.targetExceededWarning) {

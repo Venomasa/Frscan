@@ -33,7 +33,14 @@ data class AppUpdateInfo(
 sealed interface UpdateCheckOutcome {
     data class Available(val info: AppUpdateInfo) : UpdateCheckOutcome
     data object UpToDate : UpdateCheckOutcome
-    data object Failed : UpdateCheckOutcome
+    /**
+     * The check did not finish. [httpCode] is null when GitHub could not be reached at all
+     * (offline, DNS, timeout) and holds the status when GitHub answered with an error
+     * (rate limit, outage), so the message never blames a working connection.
+     */
+    data class Failed(val httpCode: Int? = null) : UpdateCheckOutcome {
+        val reachedServer: Boolean get() = httpCode != null
+    }
 }
 
 object UpdateChecker {
@@ -121,14 +128,14 @@ object UpdateChecker {
             try {
                 val conn = (URL(REPO_LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 5000
-                    readTimeout = 7000
+                    connectTimeout = 10000
+                    readTimeout = 15000
                     setRequestProperty("Accept", "application/vnd.github+json")
                     setRequestProperty("User-Agent", "Frscan-Android")
                 }
                 try {
                     val code = conn.responseCode
-                    if (code !in 200..299) return@withContext UpdateCheckOutcome.Failed
+                    if (code !in 200..299) return@withContext UpdateCheckOutcome.Failed(httpCode = code)
                     val json = conn.inputStream.bufferedReader().use { it.readText() }
                     val update = parseReleaseJson(json, currentVersion)
                     if (update != null) {
@@ -140,7 +147,7 @@ object UpdateChecker {
                     conn.disconnect()
                 }
             } catch (_: Throwable) {
-                UpdateCheckOutcome.Failed
+                UpdateCheckOutcome.Failed()
             }
         }
 

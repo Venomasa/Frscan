@@ -26,6 +26,52 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "1.9.1",
+            date = "2026-12-12",
+            summaryEn = "A cleaner eraser, searchable PDFs that read upside-down pages, a smarter crop and book split, and fixes for landscape viewing, page turning and Arabic display.",
+            summaryAr = "ممحاة أنظف، وملفات PDF قابلة للبحث تقرأ الصفحات المقلوبة، وقص وتقسيم كتب أذكى، وإصلاحات للعرض الأفقي وتدوير الصفحات والعرض بالعربية.",
+            improvedEn = listOf(
+                "Landscape: the page now fills the screen; move and delete buttons sit in the tool bar",
+                "Update check: tells you when GitHub is busy instead of blaming your internet, and waits longer on slow connections",
+                "Document list says Just now for pages edited in the last minute, and filing a document in a folder no longer moves it to the top",
+                "Erase fills with the paper colour, so erasing over printed text no longer leaves a grey smudge",
+                "Copied text and searchable PDFs read pages that were left upside down",
+                "Manual crop on a photo that was not cleaned up starts on the detected sheet; Reset goes back to it",
+                "Book split starts in the middle on a single tall page and remembers the page order you used last",
+                "As captured: a tool bar button that undoes any turn of a page, also after the notice is gone",
+                "The tool bar fades at its edges to show there are more tools to scroll to",
+                "Saving to Downloads or your folder no longer keeps a second copy of the file in the app cache"
+            ),
+            improvedAr = listOf(
+                "العرض الأفقي: الصفحة تملأ الشاشة الآن، وأزرار النقل والحذف صارت في شريط الأدوات",
+                "التحقق من التحديثات: يخبرك عندما يكون GitHub مشغولاً بدل أن يلوم اتصالك، وينتظر أطول على الاتصالات البطيئة",
+                "قائمة المستندات تعرض كلمة الآن للصفحات المعدلة خلال آخر دقيقة، ونقل مستند إلى مجلد لم يعد يرفعه إلى أعلى القائمة",
+                "الممحاة تملأ بلون الورق، فالمسح فوق النص المطبوع لم يعد يترك بقعة رمادية",
+                "النص المنسوخ وملفات PDF القابلة للبحث تقرأ الصفحات التي بقيت مقلوبة",
+                "القص اليدوي لصورة لم تُنظف يبدأ على الورقة المكتشفة، وزر إعادة الضبط يرجع إليها",
+                "تقسيم الكتب يبدأ من المنتصف في الصفحة الطويلة المفردة ويتذكر ترتيب الصفحات الذي استخدمته آخر مرة",
+                "كما التُقطت: زر في شريط الأدوات يلغي أي تدوير للصفحة، حتى بعد اختفاء الإشعار",
+                "شريط الأدوات يتلاشى عند أطرافه ليوضح أن هناك أدوات أخرى بالتمرير",
+                "الحفظ في التنزيلات أو في مجلدك لم يعد يترك نسخة ثانية من الملف في ذاكرة التطبيق المؤقتة"
+            ),
+            fixedEn = listOf(
+                "Manual crop starts on the whole page, so pressing Apply without dragging no longer cuts off the edges",
+                "Pictures without text, such as a checkerboard, are no longer turned upside down on import",
+                "ID card buttons are no longer cut off in Arabic",
+                "File sizes read correctly in Arabic (7.55 MB instead of MB 7.55)",
+                "Merging documents no longer suggests a name ending in a plus sign",
+                "The Split into 2 pages button no longer wraps onto two lines"
+            ),
+            fixedAr = listOf(
+                "القص اليدوي يبدأ على الصفحة كاملة، فالضغط على تطبيق دون سحب الزوايا لم يعد يقص الحواف",
+                "الصور التي لا تحتوي على نص، مثل لوحة الشطرنج، لم تعد تُقلب رأساً على عقب عند الاستيراد",
+                "أزرار وضع البطاقة لم تعد مقطوعة بالعربية",
+                "أحجام الملفات تظهر صحيحة بالعربية (7.55 MB بدلاً من MB 7.55)",
+                "دمج المستندات لم يعد يقترح اسماً ينتهي بعلامة زائد",
+                "زر تقسيم لصفحتين لم يعد ينقسم على سطرين"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.9.0",
             date = "2026-12-12",
             summaryEn = "Copy text from pages, searchable PDFs, flattening for curved book pages, an eraser, a whiteboard filter, scanning straight into other apps, smart names and automatic backups.",

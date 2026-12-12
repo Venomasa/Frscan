@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.HideSource
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Rotate90DegreesCw
+import androidx.compose.material.icons.filled.ScreenRotationAlt
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapVert
@@ -98,12 +99,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
@@ -112,6 +119,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import androidx.core.content.ContextCompat
@@ -346,6 +354,10 @@ fun DocumentScreen(
         )
     }
 
+    // Landscape phones: the filmstrip and the move/delete row would leave the page a sliver, so
+    // those actions move into the edit dock and the filmstrip hides (the page grid still works)
+    val compactHeight = LocalConfiguration.current.screenHeightDp < 480
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -519,7 +531,7 @@ fun DocumentScreen(
                             .fillMaxWidth()
                             .navigationBarsPadding()
                     ) {
-                        if (pages.size > 1) {
+                        if (pages.size > 1 && !compactHeight) {
                             LazyRow(
                                 state = filmstripState,
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -608,7 +620,7 @@ fun DocumentScreen(
                             }
                         }
 
-                        Row(
+                        if (!compactHeight) Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp),
@@ -659,12 +671,53 @@ fun DocumentScreen(
                             }
                         }
 
-                        // Clean horizontally scrollable edit dock
+                        // Clean horizontally scrollable edit dock; faded edges show there is more to scroll
+                        val dockState = rememberLazyListState()
                         LazyRow(
-                            modifier = Modifier.fillMaxWidth(),
+                            state = dockState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .scrollFadeEdges(
+                                    fadeStart = dockState.canScrollBackward,
+                                    fadeEnd = dockState.canScrollForward
+                                ),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
                         ) {
+                            if (compactHeight) {
+                                if (pages.size > 1) {
+                                    item {
+                                        EditorDockButton(
+                                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                            label = stringResource(R.string.move_left),
+                                            enabled = pagerState.currentPage > 0 && !isProcessing,
+                                            onClick = {
+                                                val from = pagerState.currentPage
+                                                viewModel.swapPages(from, from - 1)
+                                            }
+                                        )
+                                    }
+                                    item {
+                                        EditorDockButton(
+                                            icon = Icons.AutoMirrored.Filled.ArrowForward,
+                                            label = stringResource(R.string.move_right),
+                                            enabled = pagerState.currentPage < pages.lastIndex && !isProcessing,
+                                            onClick = {
+                                                val from = pagerState.currentPage
+                                                viewModel.swapPages(from, from + 1)
+                                            }
+                                        )
+                                    }
+                                }
+                                item {
+                                    EditorDockButton(
+                                        icon = Icons.Default.DeleteOutline,
+                                        label = stringResource(if (pages.size > 1) R.string.delete_page else R.string.delete),
+                                        enabled = !isProcessing,
+                                        onClick = { deletePageTarget = currentPage }
+                                    )
+                                }
+                            }
                             if (currentPage.sourcePath != null) {
                                 item {
                                     EditorDockButton(
@@ -690,6 +743,17 @@ fun DocumentScreen(
                                     enabled = !isProcessing,
                                     onClick = { viewModel.rotatePage(currentPage.id, 180) }
                                 )
+                            }
+                            // Stays after the import snackbar is gone: any turn back to the page as taken
+                            if (currentPage.rotationDegrees != 0) {
+                                item {
+                                    EditorDockButton(
+                                        icon = Icons.Default.ScreenRotationAlt,
+                                        label = stringResource(R.string.as_captured),
+                                        enabled = !isProcessing,
+                                        onClick = { viewModel.undoOrientationFix(listOf(currentPage.id)) }
+                                    )
+                                }
                             }
                             if (pages.size > 1) {
                                 item {
@@ -1011,6 +1075,8 @@ fun DocumentScreen(
         ManualCropDialog(
             imagePath = target.originalPath,
             rotationDegrees = target.rotationDegrees,
+            // Auto-cleaned and PDF pages are already the sheet; raw photos start on the detected one
+            findSheet = target.sourcePath == null && target.pdfSourcePath == null,
             onDismiss = { cropPageTarget = null },
             onApplyCrop = { quad ->
                 cropPageTarget = null
@@ -1087,6 +1153,7 @@ fun DocumentScreen(
             imagePath = target.originalPath,
             rotationDegrees = target.rotationDegrees,
             onDismiss = { splitPageTarget = null },
+            rightFirst = prefs.bookSplitRightFirst,
             onApplySplit = { ratio, rtl ->
                 splitPageTarget = null
                 viewModel.splitPage(target.id, ratio, rtl)
@@ -1267,6 +1334,35 @@ private fun ZoomablePageImage(
         )
     }
 }
+
+/**
+ * Fades the content out towards an edge that has more to scroll to (start and end follow the
+ * layout direction), so a long row of tools reads as scrollable.
+ */
+private fun Modifier.scrollFadeEdges(fadeStart: Boolean, fadeEnd: Boolean): Modifier =
+    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val fade = 28.dp.toPx().coerceAtMost(size.width / 4f)
+            val rtl = layoutDirection == LayoutDirection.Rtl
+            val fadeLeft = if (rtl) fadeEnd else fadeStart
+            val fadeRight = if (rtl) fadeStart else fadeEnd
+            if (fadeLeft) {
+                drawRect(
+                    brush = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), startX = 0f, endX = fade),
+                    size = Size(fade, size.height),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+            if (fadeRight) {
+                drawRect(
+                    brush = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = size.width - fade, endX = size.width),
+                    topLeft = Offset(size.width - fade, 0f),
+                    size = Size(fade, size.height),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+        }
 
 @Composable
 private fun EditorDockButton(

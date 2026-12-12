@@ -3,6 +3,7 @@ package com.frscan.app.engine
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import com.googlecode.tesseract.android.TessBaseAPI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -94,10 +95,25 @@ class PageTextReader(private val context: Context) {
             if (stopped) return null
             val engine = engine() ?: return null
             val bitmap = decode(imagePath) ?: return null
+            var turned: Bitmap? = null
             val text = try {
-                recognize(engine, bitmap)
+                val asIs = recognize(engine, bitmap)
+                // A page stored upside down reads as noise: try it the other way up
+                if (!stopped && TextReadingChoice.worthRetrying(asIs)) {
+                    val other = Bitmap.createBitmap(
+                        bitmap, 0, 0, bitmap.width, bitmap.height,
+                        Matrix().apply { postRotate(180f) }, true
+                    )
+                    turned = other
+                    bitmap.recycle() // keep one full-size page in memory
+                    val otherText = recognize(engine, other)
+                    if (!stopped && TextReadingChoice.preferTurned(asIs, otherText)) otherText.copy(turned180 = true) else asIs
+                } else {
+                    asIs
+                }
             } finally {
-                bitmap.recycle()
+                if (!bitmap.isRecycled) bitmap.recycle()
+                turned?.recycle()
             }
             // A stopped recognition saw only part of the page: never keep that as the page's text
             if (stopped) return null
