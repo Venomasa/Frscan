@@ -1,6 +1,8 @@
 package com.frscan.app.data.storage
 
 import com.frscan.app.engine.NormalizedQuad
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.TreeSet
 
 /**
@@ -10,7 +12,10 @@ import java.util.TreeSet
  */
 class LeadPageProgress(private val listener: ImportProgressListener, private val total: Int) {
 
+    private val stateLock = Any()
+    private val emitMutex = Mutex()
     private val unfinished = TreeSet<Int>().apply { for (i in 0 until total) add(i) }
+    private var lastReportedIndex = -1
 
     /** Step callback for page [index] (zero-based). */
     fun reporter(index: Int): PageStageReporter = object : PageStageReporter {
@@ -21,20 +26,25 @@ class LeadPageProgress(private val listener: ImportProgressListener, private val
             quad: NormalizedQuad?,
             turnDegrees: Int
         ) {
-            if (isLead(index)) {
-                listener.onProgress(
-                    ImportProgress(index, total, stage, previewPath, resultPreviewPath, quad, turnDegrees)
-                )
+            emitMutex.withLock {
+                if (isLead(index) && index >= lastReportedIndex) {
+                    lastReportedIndex = index
+                    listener.onProgress(
+                        ImportProgress(index, total, stage, previewPath, resultPreviewPath, quad, turnDegrees)
+                    )
+                }
             }
         }
     }
 
     /** Page [index] is finished (stored, skipped or failed). */
-    @Synchronized
     fun done(index: Int) {
-        unfinished.remove(index)
+        synchronized(stateLock) {
+            unfinished.remove(index)
+        }
     }
 
-    @Synchronized
-    private fun isLead(index: Int): Boolean = unfinished.isNotEmpty() && unfinished.first() == index
+    private fun isLead(index: Int): Boolean = synchronized(stateLock) {
+        unfinished.isNotEmpty() && unfinished.first() == index
+    }
 }

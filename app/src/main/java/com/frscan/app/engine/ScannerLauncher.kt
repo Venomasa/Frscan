@@ -23,10 +23,10 @@ object ScannerLauncher {
 
         val scanner = GmsDocumentScanning.getClient(options)
         scanner.getStartScanIntent(activity)
-            .addOnSuccessListener { intentSender ->
+            .addOnSuccessListener(activity) { intentSender ->
                 onIntentReady(intentSender)
             }
-            .addOnFailureListener { error ->
+            .addOnFailureListener(activity) { error ->
                 onUnavailable(error)
             }
     }

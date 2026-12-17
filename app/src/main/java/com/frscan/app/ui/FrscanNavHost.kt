@@ -8,7 +8,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -16,6 +15,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -42,13 +43,13 @@ import kotlinx.coroutines.launch
 
 private object Routes {
     const val HOME = "home"
-    const val DOCUMENT = "document/{docId}"
+    const val DOCUMENT = "document/{docId}?page={page}"
     const val SETTINGS = "settings"
     const val UPDATE = "update"
     const val CHANGELOG = "changelog"
     const val TRASH = "trash"
 
-    fun document(docId: Long) = "document/$docId"
+    fun document(docId: Long, initialPage: Int = 0) = "document/$docId?page=$initialPage"
 }
 
 private const val UPDATE_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
@@ -65,12 +66,21 @@ fun FrscanNavHost(
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
-    val prefs by container.prefsState.collectAsState()
-    val availableUpdate by container.availableUpdate.collectAsState()
-    val orientationNotice by container.orientationNotice.collectAsState()
+    val prefs by container.prefsState.collectAsStateWithLifecycle()
+    val availableUpdate by container.availableUpdate.collectAsStateWithLifecycle()
+    val orientationNotice by container.orientationNotice.collectAsStateWithLifecycle()
     var checkedLaunchOnce by rememberSaveable { mutableStateOf(false) }
     var pendingUpdateNav by rememberSaveable { mutableStateOf(false) }
     val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
+
+    fun safePopBackStack() {
+        val current = navController.currentBackStackEntry
+        if (current?.lifecycle?.currentState == Lifecycle.State.RESUMED &&
+            navController.previousBackStackEntry != null
+        ) {
+            navController.popBackStack()
+        }
+    }
 
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val dir = if (isRtl) -1 else 1
@@ -92,21 +102,27 @@ fun FrscanNavHost(
             return@LaunchedEffect
         }
 
-        val outcome = UpdateChecker.checkForUpdateDetailed(BuildConfig.VERSION_NAME)
+        val outcome = UpdateChecker.checkForUpdateDetailed(
+            currentVersion = BuildConfig.VERSION_NAME,
+            cachedEtag = prefs.updateEtag.takeIf { it.isNotBlank() }
+        )
         // Marked only after the request completes, so a check cancelled by locking is retried on unlock
         checkedLaunchOnce = true
-        if (outcome !is UpdateCheckOutcome.Failed) {
-            container.preferences.recordUpdateCheck(System.currentTimeMillis())
-        }
-
-        if (outcome is UpdateCheckOutcome.Available) {
-            val update = outcome.info
-            val isSnoozed = update.versionTag == prefs.snoozedUpdateTag &&
-                (System.currentTimeMillis() - prefs.snoozedAtMs) < UPDATE_SNOOZE_INTERVAL_MS
-            if (!isSnoozed) {
-                container.availableUpdate.value = update
-                pendingUpdateNav = true
+        when (outcome) {
+            is UpdateCheckOutcome.Available -> {
+                container.preferences.recordUpdateCheck(System.currentTimeMillis(), outcome.etag)
+                val update = outcome.info
+                val isSnoozed = update.versionTag == prefs.snoozedUpdateTag &&
+                    (System.currentTimeMillis() - prefs.snoozedAtMs) < UPDATE_SNOOZE_INTERVAL_MS
+                if (!isSnoozed) {
+                    container.availableUpdate.value = update
+                    pendingUpdateNav = true
+                }
             }
+            is UpdateCheckOutcome.UpToDate -> {
+                container.preferences.recordUpdateCheck(System.currentTimeMillis(), outcome.etag)
+            }
+            is UpdateCheckOutcome.Failed -> Unit
         }
     }
 
@@ -162,8 +178,8 @@ fun FrscanNavHost(
                 onConsumeShortcut = onConsumeShortcut,
                 pendingSharePayload = pendingSharePayload,
                 onConsumeShare = onConsumeShare,
-                onOpenDocument = { docId ->
-                    navController.navigate(Routes.document(docId)) {
+                onOpenDocument = { docId, initialPage ->
+                    navController.navigate(Routes.document(docId, initialPage)) {
                         launchSingleTop = true
                     }
                 },
@@ -177,9 +193,16 @@ fun FrscanNavHost(
 
         composable(
             route = Routes.DOCUMENT,
-            arguments = listOf(navArgument("docId") { type = NavType.LongType })
+            arguments = listOf(
+                navArgument("docId") { type = NavType.LongType },
+                navArgument("page") {
+                    type = NavType.IntType
+                    defaultValue = 0
+                }
+            )
         ) { backStackEntry ->
             val docId = backStackEntry.arguments?.getLong("docId") ?: return@composable
+            val initialPage = backStackEntry.arguments?.getInt("page") ?: 0
             val vm: DocumentViewModel = viewModel(
                 factory = DocumentViewModel.Factory(
                     docId = docId,
@@ -195,20 +218,15 @@ fun FrscanNavHost(
                 viewModel = vm,
                 storage = container.storage,
                 prefs = prefs,
+                initialPage = initialPage,
                 orientationNotice = orientationNotice?.takeIf { it.docId == docId },
                 onOrientationNoticeShown = { shown ->
                     container.orientationNotice.compareAndSet(shown, null)
                 },
                 onOpenDocument = { newDocId ->
-                    navController.navigate(Routes.document(newDocId)) {
-                        launchSingleTop = true
-                    }
+                    navController.navigate(Routes.document(newDocId))
                 },
-                onBack = {
-                    if (navController.previousBackStackEntry != null) {
-                        navController.popBackStack()
-                    }
-                }
+                onBack = { safePopBackStack() }
             )
         }
 
@@ -242,11 +260,7 @@ fun FrscanNavHost(
                         launchSingleTop = true
                     }
                 },
-                onBack = {
-                    if (navController.previousBackStackEntry != null) {
-                        navController.popBackStack()
-                    }
-                }
+                onBack = { safePopBackStack() }
             )
         }
 
@@ -254,21 +268,13 @@ fun FrscanNavHost(
             val vm: TrashViewModel = viewModel(factory = TrashViewModel.Factory(container.repository))
             TrashScreen(
                 viewModel = vm,
-                onBack = {
-                    if (navController.previousBackStackEntry != null) {
-                        navController.popBackStack()
-                    }
-                }
+                onBack = { safePopBackStack() }
             )
         }
 
         composable(Routes.CHANGELOG) {
             ChangelogScreen(
-                onBack = {
-                    if (navController.previousBackStackEntry != null) {
-                        navController.popBackStack()
-                    }
-                }
+                onBack = { safePopBackStack() }
             )
         }
 
@@ -277,7 +283,7 @@ fun FrscanNavHost(
             if (update != null) {
                 UpdateScreen(
                     update = update,
-                    storage = container.storage,
+                    downloader = container.updateDownloader,
                     onSnoozeAndClose = {
                         scope.launch {
                             container.preferences.snoozeUpdate(
@@ -286,16 +292,12 @@ fun FrscanNavHost(
                             )
                         }
                         container.availableUpdate.value = null
-                        if (navController.previousBackStackEntry != null) {
-                            navController.popBackStack()
-                        }
+                        safePopBackStack()
                     }
                 )
             } else {
                 LaunchedEffect(Unit) {
-                    if (navController.previousBackStackEntry != null) {
-                        navController.popBackStack()
-                    }
+                    safePopBackStack()
                 }
             }
         }

@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://github.com/Venomasa/Frscan/releases/latest">
-    <img src="https://img.shields.io/badge/Download-APK%2011.83%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Download-APK%2011.38%20MB-1E40AF?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
   </a>
-  <img src="https://img.shields.io/badge/Version-1.9.1-0F172A?style=flat-square" alt="Version 1.9.1" />
+  <img src="https://img.shields.io/badge/Version-2.0.0-0F172A?style=flat-square" alt="Version 2.0.0" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
@@ -31,8 +31,12 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
     <td>Detects smart-scanner pages that arrive upside down (common with Arabic text), confirms each one on-device with bundled Arabic and English Tesseract OCR models, and turns it upright non-destructively with a one-tap Undo.</td>
   </tr>
   <tr>
-    <td width="270"><img src="docs/icons/text.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Copy Text &amp; Searchable PDF</strong></td>
-    <td>Read the Arabic and English text of any page on the device and copy or share it, or export PDFs with an invisible text layer so they can be searched, selected and copied in any PDF reader.</td>
+    <td width="270"><img src="docs/icons/text.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Offline Full-Text Search &amp; Searchable PDF</strong></td>
+    <td>Read Arabic and English text on-device, copy detected tables as TSV, search across indexed pages offline with forgiving Arabic normalization (jumping straight to the matching page), or export searchable PDFs with an invisible BiDi text layer.</td>
+  </tr>
+  <tr>
+    <td width="270"><img src="docs/icons/tags.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Color Tags &amp; Multi-Select</strong></td>
+    <td>Organize documents with color-coded tags and folders, long-press to pin, move, merge, or trash multiple documents at once, and drag-and-drop pages in the overview grid to reorder them.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/auto-clean.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Auto-Clean or As-Is Photo Import</strong></td>
@@ -43,12 +47,12 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
     <td>Detects document boundaries using median border sampling, Sobel edges, and Convex Hull 4-corner fitting, with an interactive perspective cropper featuring a live magnifier loupe.</td>
   </tr>
   <tr>
-    <td width="270"><img src="docs/icons/id-card.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>ID Card A4 Mode</strong></td>
-    <td>Captures front and back sides and composes them onto a single print-ready A4 sheet preserving standard ISO/IEC 7810 ID-1 proportions.</td>
+    <td width="270"><img src="docs/icons/id-card.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>ID Card &amp; Passport A4 Mode</strong></td>
+    <td>Captures front and back sides with per-side rotation and composes them onto a print-ready A4 sheet in Large A4, actual 1:1 physical ISO/IEC 7810 ID-1, or Passport ID-3 proportions.</td>
   </tr>
   <tr>
-    <td width="270"><img src="docs/icons/compress.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Exact Target-Size PDF Compression</strong></td>
-    <td>Streams pages through a custom pure-Kotlin PDF writer (<code>/DCTDecode</code> JPEG pass-through) with stepped presets for under 500 KB, 1 MB, 2 MB, or a custom KB budget.</td>
+    <td width="270"><img src="docs/icons/compress.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Flexible PDF, PNG &amp; ZIP Export</strong></td>
+    <td>Streams pages through a pure-Kotlin PDF writer (<code>/DCTDecode</code> JPEG pass-through) supporting A4, Auto, Letter, Legal, and A5 sizes, margins, 2-up printing, lossless PNG, ZIP image bundles, and exact KB targets (under 500 KB, 1 MB, 2 MB, or custom).</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/watermark.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Protective Diagonal Watermarks</strong></td>
@@ -92,19 +96,19 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/signature.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Sign &amp; Mark Up Pages</strong></td>
-    <td>Draw your signature once and place it on any page, or add text, highlights, arrows and pen notes. Changes are baked into the page image.</td>
+    <td>Draw your signature once and place or move it on any page, or add text, highlights, arrows and pen notes with pinch-to-zoom and undo/redo. Changes are baked cleanly into the page image.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/pdf-lock.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Password-Protected PDF Export</strong></td>
     <td>Lock exported or shared PDFs with a password using standard AES-256 PDF encryption that opens in any PDF reader. The password is never stored.</td>
   </tr>
   <tr>
-    <td width="270"><img src="docs/icons/backup.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Backup &amp; Restore</strong></td>
-    <td>Save every document, page and folder into one ZIP file and restore it on the same or another phone, added next to existing documents.</td>
+    <td width="270"><img src="docs/icons/backup.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Encrypted Backup &amp; Restore</strong></td>
+    <td>Save every document, folder, tag, OCR index, and signature into one ZIP archive with optional AES-256-GCM password encryption, verified before restoring next to existing documents.</td>
   </tr>
   <tr>
-    <td width="270"><img src="docs/icons/folder.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Save Folder &amp; Automatic Backup</strong></td>
-    <td>Send exports to any folder you choose, such as a memory card or a folder another app syncs, and keep an automatic daily, weekly or monthly backup there, with the 3 newest kept.</td>
+    <td width="270"><img src="docs/icons/folder.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Save Folder &amp; Scheduled Auto-Backup</strong></td>
+    <td>Send exports to any folder you choose, such as a memory card or a folder another app syncs, and schedule automatic daily, weekly, or monthly backups via Android <code>JobScheduler</code>, keeping the 3 newest.</td>
   </tr>
   <tr>
     <td width="270"><img src="docs/icons/name.svg" width="20" height="20" align="absmiddle" alt="" />&nbsp;&nbsp;<strong>Smart Document Names</strong></td>
@@ -145,7 +149,7 @@ Frscan is a lightweight Android document scanner built in Kotlin and Jetpack Com
 ## Architecture
 
 - **UI:** Kotlin `2.0.21`, Jetpack Compose (Material 3), Navigation Compose, Coil
-- **Storage:** Room (SQLite) + Jetpack DataStore Preferences + scoped internal file storage (`filesDir/scans/`)
+- **Storage:** Room (SQLite v5 with `@Fts4` full-text search &amp; Tags) + Jetpack DataStore Preferences + deduplicated internal storage (`filesDir/scans/`) + chunked AES-256-GCM encrypted backups (`BackupCrypto`) + `JobScheduler` periodic auto-backup
 - **Image & PDF Engines (pure Kotlin / Android framework):**
   - `MinimalPdfWriter`: pure-Kotlin streaming PDF writer (`/DCTDecode` JPEG pass-through, exact byte-offset `xref`) that can mix in vector pages
   - `PdfDocumentReader` &amp; `PdfPageCopier`: pure-Kotlin PDF parser (xref tables and streams, object streams, broken-xref repair) that copies imported pages verbatim into exported PDFs

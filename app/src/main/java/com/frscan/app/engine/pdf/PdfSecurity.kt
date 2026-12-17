@@ -3,6 +3,7 @@ package com.frscan.app.engine.pdf
 import java.io.OutputStream
 import java.lang.ref.SoftReference
 import java.security.MessageDigest
+import java.text.Normalizer
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -36,34 +37,71 @@ class PdfSecurityHandler private constructor(
          * opens the file as user or owner. Returns null for a wrong password; throws
          * [PdfFormatException] for security handlers other than /Standard.
          */
-        fun open(encrypt: PdfDict, fileId: ByteArray, password: String): PdfSecurityHandler? {
-            if (encrypt.name("Filter") != "Standard") throw PdfFormatException("Unsupported security handler")
-            val v = (encrypt["V"] as? PdfNumber)?.asInt ?: 0
-            val r = (encrypt["R"] as? PdfNumber)?.asInt ?: 2
-            val o = (encrypt["O"] as? PdfString)?.bytes ?: throw PdfFormatException("Missing /O")
-            val u = (encrypt["U"] as? PdfString)?.bytes ?: throw PdfFormatException("Missing /U")
-            val p = (encrypt["P"] as? PdfNumber)?.asLong?.toInt() ?: 0
-            val encryptMetadata = (encrypt["EncryptMetadata"] as? PdfBool)?.value ?: true
+        fun open(
+            encrypt: PdfDict,
+            fileId: ByteArray,
+            password: String,
+            resolve: (PdfObj?) -> PdfObj? = { it }
+        ): PdfSecurityHandler? {
+            if ((resolve(encrypt["Filter"]) as? PdfName)?.raw != "Standard") {
+                throw PdfFormatException("Unsupported security handler")
+            }
+            val v = (resolve(encrypt["V"]) as? PdfNumber)?.asInt ?: 0
+            val r = (resolve(encrypt["R"]) as? PdfNumber)?.asInt ?: 2
+            val o = (resolve(encrypt["O"]) as? PdfString)?.bytes ?: throw PdfFormatException("Missing /O")
+            val u = (resolve(encrypt["U"]) as? PdfString)?.bytes ?: throw PdfFormatException("Missing /U")
+            val p = (resolve(encrypt["P"]) as? PdfNumber)?.asLong?.toInt() ?: 0
+            val encryptMetadata = (resolve(encrypt["EncryptMetadata"]) as? PdfBool)?.value ?: true
 
-            val (streamMethod, stringMethod) = cryptMethods(encrypt, v)
+            val (streamMethod, stringMethod) = cryptMethods(encrypt, v, resolve)
             val key = if (r >= 5) {
-                val oe = (encrypt["OE"] as? PdfString)?.bytes ?: throw PdfFormatException("Missing /OE")
-                val ue = (encrypt["UE"] as? PdfString)?.bytes ?: throw PdfFormatException("Missing /UE")
+                val oe = (resolve(encrypt["OE"]) as? PdfString)?.bytes ?: throw PdfFormatException("Missing /OE")
+                val ue = (resolve(encrypt["UE"]) as? PdfString)?.bytes ?: throw PdfFormatException("Missing /UE")
                 fileKeyR6(r, password, o, u, oe, ue)
             } else {
-                val lengthBits = if (v >= 2) (encrypt["Length"] as? PdfNumber)?.asInt ?: 40 else 40
-                val keyLen = if (r == 2) 5 else (lengthBits / 8).coerceIn(5, 16)
+                val keyLen = when {
+                    r == 2 -> 5
+                    v == 4 -> {
+                        val topBits = (resolve(encrypt["Length"]) as? PdfNumber)?.asInt
+                        if (topBits != null) {
+                            (topBits / 8).coerceIn(5, 16)
+                        } else {
+                            // ISO 32000-1 Table 25: V=4 may omit top-level /Length and set /CF/<name>/Length in bytes
+                            cfKeyLengthBytes(encrypt, resolve)?.coerceIn(5, 16) ?: 16
+                        }
+                    }
+                    else -> {
+                        val lengthBits = if (v >= 2) (resolve(encrypt["Length"]) as? PdfNumber)?.asInt ?: 40 else 40
+                        (lengthBits / 8).coerceIn(5, 16)
+                    }
+                }
                 fileKeyR4(r, keyLen, password, o, u, p, fileId, encryptMetadata)
             } ?: return null
             return PdfSecurityHandler(r, key, streamMethod, stringMethod, encryptMetadata)
         }
 
-        private fun cryptMethods(encrypt: PdfDict, v: Int): Pair<CryptMethod, CryptMethod> {
+        private fun cfKeyLengthBytes(encrypt: PdfDict, resolve: (PdfObj?) -> PdfObj?): Int? {
+            val filters = resolve(encrypt["CF"]) as? PdfDict ?: return null
+            val targetName = (resolve(encrypt["StmF"]) as? PdfName)?.raw
+                ?: (resolve(encrypt["StrF"]) as? PdfName)?.raw
+                ?: "StdCF"
+            val cfDict = resolve(filters[targetName]) as? PdfDict ?: return null
+            val rawLen = (resolve(cfDict["Length"]) as? PdfNumber)?.asInt ?: return null
+            // Standard specifies bytes (16 = 128-bit); some non-conforming writers put bits (128).
+            return if (rawLen > 32) rawLen / 8 else rawLen
+        }
+
+        private fun cryptMethods(
+            encrypt: PdfDict,
+            v: Int,
+            resolve: (PdfObj?) -> PdfObj?
+        ): Pair<CryptMethod, CryptMethod> {
             if (v < 4) return CryptMethod.RC4 to CryptMethod.RC4
-            val filters = encrypt["CF"] as? PdfDict
+            val filters = resolve(encrypt["CF"]) as? PdfDict
             fun method(filterName: String?): CryptMethod {
                 if (filterName == null || filterName == "Identity") return CryptMethod.NONE
-                val cfm = (filters?.get(filterName) as? PdfDict)?.name("CFM")
+                val cfDict = resolve(filters?.get(filterName)) as? PdfDict
+                val cfm = (resolve(cfDict?.get("CFM")) as? PdfName)?.raw
                 return when (cfm) {
                     "V2" -> CryptMethod.RC4
                     "AESV2" -> CryptMethod.AES128
@@ -72,7 +110,9 @@ class PdfSecurityHandler private constructor(
                     else -> if (v >= 5) CryptMethod.AES256 else CryptMethod.RC4
                 }
             }
-            return method(encrypt.name("StmF") ?: "Identity") to method(encrypt.name("StrF") ?: "Identity")
+            val stmF = (resolve(encrypt["StmF"]) as? PdfName)?.raw ?: "Identity"
+            val strF = (resolve(encrypt["StrF"]) as? PdfName)?.raw ?: "Identity"
+            return method(stmF) to method(strF)
         }
 
         // ------------------------------------------------------------ revisions 2 to 4
@@ -168,6 +208,20 @@ class PdfSecurityHandler private constructor(
 
         // ------------------------------------------------------------ revisions 5 and 6
 
+        /** Truncates UTF-8 string bytes to at most [maxBytes] without splitting a code point. */
+        internal fun truncateUtf8(text: String, maxBytes: Int = 127): ByteArray {
+            val raw = text.toByteArray(Charsets.UTF_8)
+            if (raw.size <= maxBytes) return raw
+            var len = maxBytes
+            // Step back past any UTF-8 continuation bytes (10xxxxxx) if the cut fell mid-character
+            while (len > 0 && (raw[len].toInt() and 0xC0) == 0x80) len--
+            return raw.copyOf(len)
+        }
+
+        /** ISO 32000-2 R6 password preparation (NFKC + UTF-8 char-boundary truncation <= 127 B). */
+        internal fun prepareR6Password(password: String): ByteArray =
+            truncateUtf8(Normalizer.normalize(password, Normalizer.Form.NFKC), 127)
+
         private fun fileKeyR6(
             r: Int,
             password: String,
@@ -176,17 +230,21 @@ class PdfSecurityHandler private constructor(
             oe: ByteArray,
             ue: ByteArray
         ): ByteArray? {
-            if (o.size < 48 || u.size < 48) return null
-            val pwd = password.toByteArray(Charsets.UTF_8).let { if (it.size > 127) it.copyOf(127) else it }
+            if (o.size < 48 || u.size < 48 || oe.size < 32 || ue.size < 32) return null
+            val normalized = prepareR6Password(password)
+            val raw = truncateUtf8(password, 127)
+            val candidates = if (normalized.contentEquals(raw)) listOf(normalized) else listOf(normalized, raw)
             val u48 = u.copyOf(48)
-            // Owner password first (it opens with full rights), then user password
-            if (hashR6(r, pwd, o.copyOfRange(32, 40), u48).contentEquals(o.copyOf(32))) {
-                val k = hashR6(r, pwd, o.copyOfRange(40, 48), u48)
-                return aesCbcNoPadding(Cipher.DECRYPT_MODE, k, ByteArray(16), oe.copyOf(32))
-            }
-            if (hashR6(r, pwd, u.copyOfRange(32, 40), null).contentEquals(u.copyOf(32))) {
-                val k = hashR6(r, pwd, u.copyOfRange(40, 48), null)
-                return aesCbcNoPadding(Cipher.DECRYPT_MODE, k, ByteArray(16), ue.copyOf(32))
+            for (pwd in candidates) {
+                // Owner password first (it opens with full rights), then user password
+                if (hashR6(r, pwd, o.copyOfRange(32, 40), u48).contentEquals(o.copyOf(32))) {
+                    val k = hashR6(r, pwd, o.copyOfRange(40, 48), u48)
+                    return aesCbcNoPadding(Cipher.DECRYPT_MODE, k, ByteArray(16), oe.copyOf(32))
+                }
+                if (hashR6(r, pwd, u.copyOfRange(32, 40), null).contentEquals(u.copyOf(32))) {
+                    val k = hashR6(r, pwd, u.copyOfRange(40, 48), null)
+                    return aesCbcNoPadding(Cipher.DECRYPT_MODE, k, ByteArray(16), ue.copyOf(32))
+                }
             }
             return null
         }
@@ -259,6 +317,16 @@ class PdfSecurityHandler private constructor(
         return md5.digest().copyOf(minOf(16, fileKey.size + 5))
     }
 
+    private fun validPkcs7Pad(block: ByteArray): Int {
+        if (block.isEmpty()) return 0
+        val pad = block[block.size - 1].toInt() and 0xFF
+        if (pad !in 1..16 || pad > block.size) return 0
+        for (i in block.size - pad until block.size) {
+            if ((block[i].toInt() and 0xFF) != pad) return 0
+        }
+        return pad
+    }
+
     private fun decrypt(method: CryptMethod, num: Int, gen: Int, data: ByteArray): ByteArray = when (method) {
         CryptMethod.NONE -> data
         CryptMethod.RC4 -> rc4(objectKey(method, num, gen), data)
@@ -269,8 +337,8 @@ class PdfSecurityHandler private constructor(
                 val plain = aesCbcNoPadding(
                     Cipher.DECRYPT_MODE, objectKey(method, num, gen), data.copyOf(16), data.copyOfRange(16, data.size)
                 )
-                val pad = plain[plain.size - 1].toInt() and 0xFF
-                if (pad in 1..16 && pad <= plain.size) plain.copyOf(plain.size - pad) else plain
+                val pad = validPkcs7Pad(plain)
+                if (pad > 0) plain.copyOf(plain.size - pad) else plain
             }
         }
     }
@@ -287,11 +355,72 @@ class PdfSecurityHandler private constructor(
                     val last = aesCbcNoPadding(
                         Cipher.DECRYPT_MODE, objectKey(method, num, gen), tail.copyOf(16), tail.copyOfRange(16, 32)
                     )
-                    val pad = last[15].toInt() and 0xFF
-                    len - 16 - (if (pad in 1..16) pad else 0)
+                    len - 16 - validPkcs7Pad(last)
                 }
             }
         }
+
+    /** Streams decrypted bytes directly into [out] in O(1) memory. */
+    private fun streamDecrypt(
+        method: CryptMethod,
+        num: Int,
+        gen: Int,
+        raw: PdfByteSource,
+        pos: Long,
+        len: Long,
+        out: OutputStream
+    ) {
+        when (method) {
+            CryptMethod.NONE -> raw.copyTo(out, pos, len)
+            CryptMethod.RC4 -> {
+                val key = objectKey(method, num, gen)
+                val s = IntArray(256) { it }
+                var j = 0
+                for (i in 0 until 256) {
+                    j = (j + s[i] + (key[i % key.size].toInt() and 0xFF)) and 0xFF
+                    val t = s[i]; s[i] = s[j]; s[j] = t
+                }
+                var si = 0
+                var sj = 0
+                var p = pos
+                var remaining = len
+                val chunk = 64 * 1024
+                while (remaining > 0) {
+                    val n = minOf(chunk.toLong(), remaining).toInt()
+                    val buf = raw.readBytes(p, n)
+                    for (k in 0 until n) {
+                        si = (si + 1) and 0xFF
+                        sj = (sj + s[si]) and 0xFF
+                        val t = s[si]; s[si] = s[sj]; s[sj] = t
+                        buf[k] = (buf[k].toInt() xor s[(s[si] + s[sj]) and 0xFF]).toByte()
+                    }
+                    out.write(buf, 0, n)
+                    p += n
+                    remaining -= n
+                }
+            }
+            CryptMethod.AES128, CryptMethod.AES256 -> {
+                if (len < 32 || len % 16 != 0L) return
+                val iv = raw.readBytes(pos, 16)
+                val cipher = Cipher.getInstance("AES/CBC/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(objectKey(method, num, gen), "AES"), IvParameterSpec(iv))
+                var p = pos + 16
+                var remaining = len - 16
+                val chunk = 64 * 1024 // multiple of 16
+                while (remaining > 16) {
+                    val n = minOf(chunk.toLong(), remaining - 16).toInt()
+                    val dec = cipher.update(raw.readBytes(p, n))
+                    if (dec != null && dec.isNotEmpty()) out.write(dec)
+                    p += n
+                    remaining -= n
+                }
+                val last = cipher.doFinal(raw.readBytes(p, 16))
+                val pad = validPkcs7Pad(last)
+                val keep = last.size - pad
+                if (keep > 0) out.write(last, 0, keep)
+            }
+        }
+    }
 
     /**
      * Returns [obj] (read from indirect object [num] [gen]) with every string decrypted and,
@@ -305,31 +434,52 @@ class PdfSecurityHandler private constructor(
         else -> obj
     }
 
+    private fun hasIdentityCryptFilter(dict: PdfDict): Boolean {
+        val filter = dict["Filter"]
+        val parms = dict["DecodeParms"]
+        return when (filter) {
+            is PdfName -> filter.raw == "Crypt" && ((parms as? PdfDict)?.name("Name") ?: "Identity") == "Identity"
+            is PdfArray -> {
+                val first = (filter.items.firstOrNull() as? PdfName)?.raw
+                if (first != "Crypt") return false
+                val firstParm = (parms as? PdfArray)?.items?.firstOrNull() as? PdfDict
+                (firstParm?.name("Name") ?: "Identity") == "Identity"
+            }
+            else -> false
+        }
+    }
+
     private fun decryptStream(stream: PdfStream, num: Int, gen: Int): PdfStream {
+        // Cross-reference streams and their dictionaries are never encrypted (ISO 32000-1 §7.5.8.2)
+        if (stream.dict.name("Type") == "XRef") {
+            return PdfStream(stream.dict, stream.source, stream.dataPos, stream.dataLength)
+        }
         val dict = decryptObject(stream.dict, num, gen) as PdfDict
         val type = dict.name("Type")
-        // Cross-reference streams are never encrypted; metadata only when EncryptMetadata
         val method = when {
-            type == "XRef" -> CryptMethod.NONE
             type == "Metadata" && !encryptMetadata && revision >= 4 -> CryptMethod.NONE
+            revision >= 4 && hasIdentityCryptFilter(dict) -> CryptMethod.NONE
             else -> streamMethod
         }
         if (method == CryptMethod.NONE) return PdfStream(dict, stream.source, stream.dataPos, stream.dataLength)
         val plainLength = decryptedLength(method, num, gen, stream.source, stream.dataPos, stream.dataLength)
-        val source = DecryptedStreamSource(plainLength) {
-            decrypt(method, num, gen, stream.source.readBytes(stream.dataPos, stream.dataLength.toInt()))
-        }
+        val source = DecryptedStreamSource(
+            size = plainLength,
+            decryptAll = { decrypt(method, num, gen, stream.source.readBytes(stream.dataPos, stream.dataLength.toInt())) },
+            streamFull = { out -> streamDecrypt(method, num, gen, stream.source, stream.dataPos, stream.dataLength, out) }
+        )
         return PdfStream(dict, source, 0L, plainLength)
     }
 }
 
 /**
- * Stream data decrypted on demand. Only a soft reference to the plain bytes is kept, so copying
- * a large encrypted PDF holds about one decrypted stream in memory at a time.
+ * Stream data decrypted on demand. Whole-stream copies ([copyTo] from 0..size) stream through the
+ * cipher in O(1) memory; random byte access caches a soft reference to the plain bytes.
  */
 private class DecryptedStreamSource(
     override val size: Long,
-    private val decryptAll: () -> ByteArray
+    private val decryptAll: () -> ByteArray,
+    private val streamFull: (OutputStream) -> Unit
 ) : PdfByteSource {
     private var cached: SoftReference<ByteArray>? = null
 
@@ -347,13 +497,21 @@ private class DecryptedStreamSource(
 
     override fun readBytes(pos: Long, length: Int): ByteArray {
         val data = plain()
-        if (pos < 0 || pos + length > data.size) throw PdfFormatException("Unexpected end of stream")
+        if (length < 0 || pos < 0 || pos > data.size || length.toLong() > data.size - pos) {
+            throw PdfFormatException("Unexpected end of stream")
+        }
         return data.copyOfRange(pos.toInt(), pos.toInt() + length)
     }
 
     override fun copyTo(out: OutputStream, pos: Long, length: Long) {
+        if (length < 0 || pos < 0 || pos > size || length > size - pos) {
+            throw PdfFormatException("Unexpected end of stream")
+        }
+        if (pos == 0L && length == size && cached?.get() == null) {
+            streamFull(out)
+            return
+        }
         val data = plain()
-        if (pos < 0 || pos + length > data.size) throw PdfFormatException("Unexpected end of stream")
         out.write(data, pos.toInt(), length.toInt())
     }
 

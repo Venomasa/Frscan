@@ -11,12 +11,14 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.frscan.app.data.db.PageEntity
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.engine.pdf.FilePdfSource
 import com.frscan.app.engine.pdf.PdfDocumentReader
 import com.frscan.app.engine.pdf.PdfEncryptor
+import com.frscan.app.engine.pdf.PdfFormatException
 import com.frscan.app.engine.pdf.PdfPageCopier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -28,10 +30,13 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-enum class ExportFormat { PDF, JPG }
+enum class ExportFormat { PDF, JPG, PNG, ZIP }
 
 enum class CompressionPreset {
     ORIGINAL,
@@ -45,12 +50,14 @@ enum class CompressionPreset {
 data class ExportOptions(
     val format: ExportFormat = ExportFormat.PDF,
     val pageSizing: MinimalPdfWriter.PageSizing = MinimalPdfWriter.PageSizing.A4,
+    val pageMargins: MinimalPdfWriter.PageMargins = MinimalPdfWriter.PageMargins.NARROW,
+    val twoUp: Boolean = false,
     val preset: CompressionPreset = CompressionPreset.BALANCED,
     val customTargetKb: Int = 800,
     val watermarkEnabled: Boolean = false,
     val watermarkText: String = "",
     val watermarkOpacity: Float = 0.22f,
-    /** When set, the PDF is locked with this password (AES-256). Ignored for JPG. */
+    /** When set, the PDF is locked with this password (AES-256). Ignored for non-PDF formats. */
     val password: String? = null,
     /** Recognise the text of image pages and add it invisibly, so the PDF can be searched and copied from. */
     val searchable: Boolean = false
@@ -181,6 +188,10 @@ class PdfExportEngine(
         try {
             val session = textReader?.takeIf { options.searchable && options.format == ExportFormat.PDF }?.openSession()
             val job = coroutineContext[Job]
+            val cancelHook = job?.invokeOnCompletion { session?.stop() }
+            val checkActive: () -> Unit = {
+                if (job?.isActive == false) throw CancellationException("Export cancelled")
+            }
             val seen = HashSet<Int>()
             val missing = HashSet<Int>()
             try {
@@ -188,17 +199,17 @@ class PdfExportEngine(
                 // retries ask again and get the cached text)
                 val textFor: ((Int) -> PageText?)? = session?.let { s ->
                     { idx ->
-                        // The writer runs without suspending: stop between pages when cancelled
-                        if (job?.isActive == false) throw CancellationException("Export cancelled")
+                        checkActive()
                         if (seen.add(idx)) onTextProgress?.invoke(idx, pages.size)
                         s.read(pages[idx].processedPath, pages[idx].updatedAt).also {
                             if (it == null) missing += idx else missing -= idx
                         }
                     }
                 }
-                exportInto(exportDir, title, pages, options, textFor)
+                exportInto(exportDir, title, pages, options, textFor, checkActive)
                     .copy(textPages = seen.size, textMissingPages = missing.size)
             } finally {
+                cancelHook?.dispose()
                 session?.close()
             }
         } catch (t: Throwable) {
@@ -213,7 +224,8 @@ class PdfExportEngine(
         title: String,
         pages: List<PageEntity>,
         options: ExportOptions,
-        textFor: ((Int) -> PageText?)? = null
+        textFor: ((Int) -> PageText?)? = null,
+        checkActive: () -> Unit = {}
     ): ExportResult {
         val safeName = sanitizeFileName(title)
 
@@ -225,31 +237,97 @@ class PdfExportEngine(
             CompressionPreset.UNDER_2MB -> 1980
             CompressionPreset.CUSTOM_KB -> options.customTargetKb.coerceAtLeast(80)
         }
+        val warningCeilingBytes: Long? = when (options.preset) {
+            CompressionPreset.ORIGINAL, CompressionPreset.BALANCED -> null
+            CompressionPreset.UNDER_500KB -> 500L * 1024L
+            CompressionPreset.UNDER_1MB -> 1024L * 1024L
+            CompressionPreset.UNDER_2MB -> 2048L * 1024L
+            CompressionPreset.CUSTOM_KB -> options.customTargetKb.coerceAtLeast(80).toLong() * 1024L
+        }
+
+        if (options.format == ExportFormat.PNG) {
+            val pngFiles = mutableListOf<File>()
+            var totalBytes = 0L
+            pages.forEachIndexed { idx, page ->
+                checkActive()
+                val outFile = if (pages.size == 1) {
+                    File(exportDir, "$safeName.png")
+                } else {
+                    File(exportDir, "${safeName}_p${idx + 1}.png")
+                }
+                writePngPage(page, options, outFile)
+                pngFiles += outFile
+                totalBytes += outFile.length()
+            }
+            val exceeded = warningCeilingBytes != null && totalBytes > warningCeilingBytes
+            return ExportResult(
+                files = pngFiles,
+                mimeType = "image/png",
+                totalBytes = totalBytes,
+                targetExceededWarning = exceeded
+            )
+        }
+
+        if (options.format == ExportFormat.ZIP) {
+            val zipFile = File(exportDir, "$safeName.zip")
+            var remainingBudget = targetKb?.let { max(40L * 1024L, it.toLong() * 1024L) }
+            ZipOutputStream(FileOutputStream(zipFile).buffered(64 * 1024)).use { zip ->
+                pages.forEachIndexed { idx, page ->
+                    checkActive()
+                    val left = pages.size - idx
+                    val budget = remainingBudget?.let { max(16L * 1024L, it / left) }
+                    val encoded = encodePageForExport(page, options, budget)
+                    remainingBudget = remainingBudget?.let { (it - encoded.jpegBytes.size).coerceAtLeast(16L * 1024L) }
+                    val entryName = if (pages.size == 1) "$safeName.jpg" else "${safeName}_p${idx + 1}.jpg"
+                    val crc = CRC32().apply { update(encoded.jpegBytes) }
+                    val entry = ZipEntry(entryName).apply {
+                        method = ZipEntry.STORED
+                        size = encoded.jpegBytes.size.toLong()
+                        compressedSize = encoded.jpegBytes.size.toLong()
+                        this.crc = crc.value
+                    }
+                    zip.putNextEntry(entry)
+                    zip.write(encoded.jpegBytes)
+                    zip.closeEntry()
+                }
+            }
+            val totalBytes = zipFile.length()
+            val exceeded = warningCeilingBytes != null && totalBytes > warningCeilingBytes
+            return ExportResult(
+                files = listOf(zipFile),
+                mimeType = "application/zip",
+                totalBytes = totalBytes,
+                targetExceededWarning = exceeded
+            )
+        }
 
         if (options.format == ExportFormat.JPG) {
             val jpgFiles = mutableListOf<File>()
             var totalBytes = 0L
-            val perPageBudget = targetKb?.let { kb ->
-                max(40L * 1024L, kb.toLong() * 1024L) / max(1, pages.size)
-            }
+            var remainingBudget = targetKb?.let { max(40L * 1024L, it.toLong() * 1024L) }
 
             pages.forEachIndexed { idx, page ->
+                checkActive()
                 val outFile = if (pages.size == 1) {
                     File(exportDir, "$safeName.jpg")
                 } else {
                     File(exportDir, "${safeName}_p${idx + 1}.jpg")
                 }
+                val left = pages.size - idx
+                val pageBudget = remainingBudget?.let { max(16L * 1024L, it / left) }
                 val encoded = encodePageForExport(
                     page = page,
                     options = options,
-                    perPageBudget = perPageBudget
+                    perPageBudget = pageBudget
                 )
                 FileOutputStream(outFile).use { it.write(encoded.jpegBytes) }
+                val len = outFile.length()
+                totalBytes += len
+                remainingBudget = remainingBudget?.let { (it - len).coerceAtLeast(16L * 1024L) }
                 jpgFiles += outFile
-                totalBytes += outFile.length()
             }
 
-            val exceeded = targetKb != null && totalBytes > targetKb.toLong() * 1024L
+            val exceeded = warningCeilingBytes != null && totalBytes > warningCeilingBytes
             return ExportResult(
                 files = jpgFiles,
                 mimeType = "image/jpeg",
@@ -260,37 +338,58 @@ class PdfExportEngine(
 
         // PDF format: stream pages one at a time directly to disk in O(1) RAM
         val perPageBudget = targetKb?.let { computePerPageBudgetBytes(it, pages.size) }
+        val totalRasterBudget = targetKb?.let {
+            max(16L * 1024L * pages.size, max(40L * 1024L, it.toLong() * 1024L) - MinimalPdfWriter.estimatePdfOverheadBytes(pages.size))
+        }
         val pdfFile = File(exportDir, "$safeName.pdf")
-        val writtenBytes = VectorSources().use { sources ->
-            val vectorPlan = pages.map { page -> sources.vectorPageFor(page, options, perPageBudget) }
-            if (vectorPlan.all { it == null }) {
-                writeRasterPdf(pdfFile, pages, options, perPageBudget, safeName, textFor)
-            } else {
-                try {
-                    FileOutputStream(pdfFile).use { out ->
-                        MinimalPdfWriter.writeMixedPdfStreaming(
-                            output = out,
-                            pageCount = pages.size,
-                            pageSizing = options.pageSizing,
-                            title = safeName
-                        ) { idx ->
-                            vectorPlan[idx] ?: MinimalPdfWriter.PageContent.Jpeg(
-                                encodePageForExport(pages[idx], options, perPageBudget)
-                                    .copy(text = textFor?.invoke(idx))
-                            )
+        val writtenBytes = if (options.twoUp) {
+            writeTwoUpPdf(pdfFile, pages, options, totalRasterBudget, safeName, textFor, checkActive)
+        } else {
+            VectorSources().use { sources ->
+                val vectorPlan = pages.map { page ->
+                    checkActive()
+                    sources.vectorPageFor(page, options, perPageBudget)
+                }
+                if (vectorPlan.all { it == null }) {
+                    writeRasterPdf(pdfFile, pages, options, totalRasterBudget, safeName, textFor, checkActive)
+                } else {
+                    try {
+                        var remainingBudget = totalRasterBudget
+                        FileOutputStream(pdfFile).use { out ->
+                            MinimalPdfWriter.writeMixedPdfStreaming(
+                                output = out,
+                                pageCount = pages.size,
+                                pageSizing = options.pageSizing,
+                                title = safeName,
+                                margins = options.pageMargins
+                            ) { idx ->
+                                checkActive()
+                                val vec = vectorPlan[idx]
+                                if (vec != null) {
+                                    vec
+                                } else {
+                                    val left = pages.size - idx
+                                    val budget = remainingBudget?.let { max(16L * 1024L, it / left) }
+                                    val encoded = encodePageForExport(pages[idx], options, budget)
+                                    remainingBudget = remainingBudget?.let { (it - encoded.jpegBytes.size).coerceAtLeast(16L * 1024L) }
+                                    MinimalPdfWriter.PageContent.Jpeg(encoded.copy(text = textFor?.invoke(idx)))
+                                }
+                            }
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: PdfFormatException) {
+                        // A source PDF our reader could open but not fully copy: fall back to raster
+                        writeRasterPdf(pdfFile, pages, options, totalRasterBudget, safeName, textFor, checkActive)
+                    } catch (_: IllegalArgumentException) {
+                        writeRasterPdf(pdfFile, pages, options, totalRasterBudget, safeName, textFor, checkActive)
                     }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    // A source PDF our reader could open but not fully copy: never fail the
-                    // export, fall back to the image pages (the same output as before v1.6).
-                    writeRasterPdf(pdfFile, pages, options, perPageBudget, safeName, textFor)
                 }
             }
         }
 
         val finalBytes = options.password?.takeIf { it.isNotEmpty() }?.let { pwd ->
+            checkActive()
             // Never fall back to an unprotected file: a failure here fails the export
             val locked = File(exportDir, "$safeName.locking")
             PdfEncryptor.encrypt(pdfFile, locked, pwd)
@@ -298,7 +397,7 @@ class PdfExportEngine(
             pdfFile.length()
         } ?: writtenBytes
 
-        val exceeded = targetKb != null && finalBytes > targetKb.toLong() * 1024L
+        val exceeded = warningCeilingBytes != null && finalBytes > warningCeilingBytes
         return ExportResult(
             files = listOf(pdfFile),
             mimeType = "application/pdf",
@@ -307,38 +406,105 @@ class PdfExportEngine(
         )
     }
 
+    private fun writePngPage(page: PageEntity, options: ExportOptions, outFile: File) {
+        val file = File(page.processedPath)
+        val needsWatermark = options.watermarkEnabled && options.watermarkText.isNotBlank()
+        val maxDim = if (options.preset == CompressionPreset.ORIGINAL) 3600 else 1800
+        val decoded = decodeSampled(file, maxDim, mutable = needsWatermark)
+            ?: throw IllegalStateException("Missing page image: ${file.name}")
+        var current: Bitmap = decoded
+        try {
+            current = scaleDownIfNeeded(current, maxDim)
+            if (needsWatermark) {
+                if (!current.isMutable) {
+                    val copy = current.copy(Bitmap.Config.ARGB_8888, true)
+                        ?: throw IllegalStateException("Failed to allocate mutable bitmap")
+                    current.recycle()
+                    current = copy
+                }
+                WatermarkRenderer.applyWatermarkInPlace(current, options.watermarkText, options.watermarkOpacity)
+            }
+            FileOutputStream(outFile).use { out ->
+                if (!current.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    throw IOException("Failed to encode PNG ${file.name}")
+                }
+                out.flush()
+            }
+        } finally {
+            if (!current.isRecycled) current.recycle()
+        }
+    }
+
+    private fun writeTwoUpPdf(
+        pdfFile: File,
+        pages: List<PageEntity>,
+        options: ExportOptions,
+        totalBudget: Long?,
+        safeName: String,
+        textFor: ((Int) -> PageText?)?,
+        checkActive: () -> Unit
+    ): Long = FileOutputStream(pdfFile).use { out ->
+        var remainingBudget = totalBudget
+        MinimalPdfWriter.writeTwoUpPdfStreaming(
+            output = out,
+            pageCount = pages.size,
+            pageSizing = options.pageSizing,
+            title = safeName,
+            margins = options.pageMargins
+        ) { idx ->
+            checkActive()
+            val left = pages.size - idx
+            val budget = remainingBudget?.let { max(16L * 1024L, it / left) }
+            val encoded = encodePageForExport(pages[idx], options, budget)
+            remainingBudget = remainingBudget?.let { (it - encoded.jpegBytes.size).coerceAtLeast(16L * 1024L) }
+            encoded.copy(text = textFor?.invoke(idx))
+        }
+    }
+
     private fun writeRasterPdf(
         pdfFile: File,
         pages: List<PageEntity>,
         options: ExportOptions,
-        perPageBudget: Long?,
+        totalBudget: Long?,
         safeName: String,
-        textFor: ((Int) -> PageText?)? = null
+        textFor: ((Int) -> PageText?)? = null,
+        checkActive: () -> Unit = {}
     ): Long = FileOutputStream(pdfFile).use { out ->
+        var remainingBudget = totalBudget
         if (textFor != null) {
             // Searchable: the text layer needs the writer that can add fonts
             MinimalPdfWriter.writeMixedPdfStreaming(
                 output = out,
                 pageCount = pages.size,
                 pageSizing = options.pageSizing,
-                title = safeName
+                title = safeName,
+                margins = options.pageMargins
             ) { idx ->
-                MinimalPdfWriter.PageContent.Jpeg(
-                    encodePageForExport(pages[idx], options, perPageBudget).copy(text = textFor(idx))
-                )
+                checkActive()
+                val left = pages.size - idx
+                val budget = remainingBudget?.let { max(16L * 1024L, it / left) }
+                val encoded = encodePageForExport(pages[idx], options, budget)
+                remainingBudget = remainingBudget?.let { (it - encoded.jpegBytes.size).coerceAtLeast(16L * 1024L) }
+                MinimalPdfWriter.PageContent.Jpeg(encoded.copy(text = textFor(idx)))
             }
         } else {
             MinimalPdfWriter.writePdfStreaming(
                 output = out,
                 pageCount = pages.size,
                 pageSizing = options.pageSizing,
-                title = safeName
+                title = safeName,
+                margins = options.pageMargins
             ) { idx ->
-                encodePageForExport(
+                checkActive()
+                val left = pages.size - idx
+                val budget = remainingBudget?.let { max(16L * 1024L, it / left) }
+                val encoded = encodePageForExport(
                     page = pages[idx],
                     options = options,
-                    perPageBudget = perPageBudget
+                    perPageBudget = budget
                 )
+                remainingBudget = remainingBudget?.let { (it - encoded.jpegBytes.size).coerceAtLeast(16L * 1024L) }
+                encoded
             }
         }
     }
@@ -350,6 +516,7 @@ class PdfExportEngine(
     private class VectorSources : java.io.Closeable {
         private val readers = HashMap<String, PdfDocumentReader?>()
         private val copiers = HashMap<String, PdfPageCopier>()
+        private val countedObjects = HashMap<String, MutableSet<Int>>()
 
         fun vectorPageFor(
             page: PageEntity,
@@ -361,8 +528,15 @@ class PdfExportEngine(
             val filter = PageFilterType.fromString(page.filterType)
             if (!shouldExportAsVector(true, filter, options, perPageBudget, 0L)) return null
             val copier = copierFor(path) ?: return null
-            val estimate = runCatching { copier.estimatePageBytes(pageIndex) }.getOrDefault(Long.MAX_VALUE)
+            // AcroForms relying on viewer appearance generation must rasterize so values stay visible
+            if (runCatching { copier.hasFormNeedAppearances() }.getOrDefault(false)) return null
+            // Image-only scanned PDFs have no fonts: when Searchable is requested, rasterize + OCR them
+            if (options.searchable && !runCatching { copier.pageHasFonts(pageIndex) }.getOrDefault(true)) return null
+            val counted = countedObjects.getOrPut(path) { HashSet() }
+            val snapshot = HashSet(counted)
+            val estimate = runCatching { copier.estimateIncrementalPageBytes(pageIndex, snapshot) }.getOrDefault(Long.MAX_VALUE)
             if (!shouldExportAsVector(true, filter, options, perPageBudget, estimate)) return null
+            counted.addAll(snapshot)
             return MinimalPdfWriter.PageContent.Vector(copier, pageIndex, page.rotationDegrees)
         }
 
@@ -413,47 +587,72 @@ class PdfExportEngine(
             readOriginalJpegVerbatim(file)?.let { return it }
         }
 
-        // Single-decode ladder: decode once at top ladder dimension, watermark once, step down in RAM
+        // Single-decode non-chained scaling + JPEG quality binary search so text stays crisp
+        // instead of compounding bilinear blur across 6 sequential downscales.
         val initialMaxDim = COMPRESSION_LADDER.first().maxDim
         val decoded = decodeSampled(file, initialMaxDim, mutable = needsWatermark)
             ?: throw IllegalStateException("Missing page image: ${file.name}")
 
-        var working: Bitmap = decoded
+        var base: Bitmap = decoded
         try {
-            working = scaleDownIfNeeded(working, initialMaxDim)
+            base = scaleDownIfNeeded(base, initialMaxDim)
             if (needsWatermark) {
-                if (!working.isMutable) {
-                    val copy = working.copy(Bitmap.Config.ARGB_8888, true)
+                if (!base.isMutable) {
+                    val copy = base.copy(Bitmap.Config.ARGB_8888, true)
                         ?: throw IllegalStateException("Failed to allocate mutable bitmap")
-                    working.recycle()
-                    working = copy
+                    base.recycle()
+                    base = copy
                 }
                 WatermarkRenderer.applyWatermarkInPlace(
-                    bitmap = working,
+                    bitmap = base,
                     text = options.watermarkText,
                     opacityFraction = options.watermarkOpacity
                 )
             }
 
-            var best: PdfJpegPage? = null
-            for (step in COMPRESSION_LADDER) {
-                working = scaleDownIfNeeded(working, step.maxDim)
+            fun compressAt(bmp: Bitmap, quality: Int): PdfJpegPage {
                 val baos = ByteArrayOutputStream(64 * 1024)
-                val compressed = working.compress(Bitmap.CompressFormat.JPEG, step.jpegQuality, baos)
-                if (!compressed) throw IOException("Failed to encode page ${file.name}")
-                val candidate = PdfJpegPage(
-                    jpegBytes = baos.toByteArray(),
-                    pixelWidth = working.width,
-                    pixelHeight = working.height
-                )
-                best = candidate
-                if (candidate.jpegBytes.size <= perPageBudget) {
-                    return candidate
+                if (!bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)) {
+                    throw IOException("Failed to encode page ${file.name}")
+                }
+                return PdfJpegPage(baos.toByteArray(), bmp.width, bmp.height)
+            }
+
+            var smallest: PdfJpegPage? = null
+            for (step in COMPRESSION_LADDER) {
+                val scaled = scaleCopyIfNeeded(base, step.maxDim)
+                try {
+                    // First try the step's high quality; if already under budget, return crispest result
+                    val high = compressAt(scaled, step.jpegQuality)
+                    if (high.jpegBytes.size <= perPageBudget) return high
+                    // Try floor quality at this resolution; if it fits, binary-search for max crispness
+                    val floorQ = (step.jpegQuality - 24).coerceAtLeast(26)
+                    val low = compressAt(scaled, floorQ)
+                    smallest = low
+                    if (low.jpegBytes.size <= perPageBudget) {
+                        var loQ = floorQ
+                        var hiQ = step.jpegQuality
+                        var bestFit = low
+                        repeat(3) {
+                            val midQ = (loQ + hiQ) / 2
+                            if (midQ == loQ || midQ == hiQ) return@repeat
+                            val mid = compressAt(scaled, midQ)
+                            if (mid.jpegBytes.size <= perPageBudget) {
+                                bestFit = mid
+                                loQ = midQ
+                            } else {
+                                hiQ = midQ
+                            }
+                        }
+                        return bestFit
+                    }
+                } finally {
+                    if (scaled !== base && !scaled.isRecycled) scaled.recycle()
                 }
             }
-            return best ?: throw IOException("Failed to encode page ${file.name}")
+            return smallest ?: throw IOException("Failed to encode page ${file.name}")
         } finally {
-            if (!working.isRecycled) working.recycle()
+            if (!base.isRecycled) base.recycle()
         }
     }
 
@@ -574,7 +773,7 @@ class PdfExportEngine(
                     values.clear()
                     values.put(MediaStore.Downloads.IS_PENDING, 0)
                     resolver.update(uri, values, null, null)
-                    savedNames += file.name
+                    savedNames += queryDisplayName(uri) ?: file.name
                 } catch (t: Throwable) {
                     runCatching { resolver.delete(uri, null, null) }
                     throw t
@@ -620,10 +819,17 @@ class PdfExportEngine(
                 runCatching { DocumentsContract.deleteDocument(resolver, target) }
                 throw t
             }
-            saved += file.name
+            saved += queryDisplayName(target) ?: file.name
         }
         saved
     }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+        }
+    }.getOrNull()
 
     private fun uniqueFile(dir: File, name: String): File {
         var candidate = File(dir, name)
@@ -647,7 +853,7 @@ class PdfExportEngine(
         var sample = 1
         var w = bounds.outWidth
         var h = bounds.outHeight
-        while (w > maxDim * 2 || h > maxDim * 2) {
+        while (w / 2 >= maxDim || h / 2 >= maxDim) {
             w /= 2
             h /= 2
             sample *= 2
@@ -661,13 +867,17 @@ class PdfExportEngine(
         return BitmapFactory.decodeFile(file.absolutePath, opts)
     }
 
-    private fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {
+    private fun scaleCopyIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {
         val currentMax = max(bitmap.width, bitmap.height)
         if (currentMax <= maxDim) return bitmap
         val ratio = maxDim.toFloat() / currentMax.toFloat()
         val newW = (bitmap.width * ratio).roundToInt().coerceAtLeast(1)
         val newH = (bitmap.height * ratio).roundToInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+        return Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+    }
+
+    private fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {
+        val scaled = scaleCopyIfNeeded(bitmap, maxDim)
         if (scaled !== bitmap) bitmap.recycle()
         return scaled
     }

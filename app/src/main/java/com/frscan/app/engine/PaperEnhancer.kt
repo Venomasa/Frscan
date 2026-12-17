@@ -49,10 +49,32 @@ object PaperEnhancer {
         val r = FloatArray(n) { ((small[it] ushr 16) and 0xFF).toFloat() }
         val g = FloatArray(n) { ((small[it] ushr 8) and 0xFF).toFloat() }
         val b = FloatArray(n) { (small[it] and 0xFF).toFloat() }
-        // Bright envelope: paper shows through between text lines within a cell or its neighbours
-        val er = blur(blur(dilate(r, gridW, gridH), gridW, gridH), gridW, gridH)
-        val eg = blur(blur(dilate(g, gridW, gridH), gridW, gridH), gridW, gridH)
-        val eb = blur(blur(dilate(b, gridW, gridH), gridW, gridH), gridW, gridH)
+        // Luminance-coupled 3x3 dilation avoids inventing phantom rainbow fringes at coloured edges.
+        val rawLum = FloatArray(n) { luma(r[it], g[it], b[it]) }
+        val dr = FloatArray(n)
+        val dg = FloatArray(n)
+        val db = FloatArray(n)
+        for (y in 0 until gridH) for (x in 0 until gridW) {
+            var bestIdx = y * gridW + x
+            var bestL = -1f
+            for (dy in -1..1) {
+                val yy = (y + dy).coerceIn(0, gridH - 1) * gridW
+                for (dx in -1..1) {
+                    val idx = yy + (x + dx).coerceIn(0, gridW - 1)
+                    if (rawLum[idx] > bestL) {
+                        bestL = rawLum[idx]
+                        bestIdx = idx
+                    }
+                }
+            }
+            val dst = y * gridW + x
+            dr[dst] = r[bestIdx]
+            dg[dst] = g[bestIdx]
+            db[dst] = b[bestIdx]
+        }
+        val er = blur(blur(dr, gridW, gridH), gridW, gridH)
+        val eg = blur(blur(dg, gridW, gridH), gridW, gridH)
+        val eb = blur(blur(db, gridW, gridH), gridW, gridH)
         val lum = FloatArray(n) { luma(er[it], eg[it], eb[it]) }
 
         // Page paper colour: median of the brightest third of the cells
@@ -94,8 +116,16 @@ object PaperEnhancer {
         return LightField(gridW, gridH, shading, gr, gg, gb)
     }
 
-    /** Enhances one row ([y] of [height]) of ARGB pixels in place. */
-    fun enhanceRow(row: IntArray, y: Int, width: Int, height: Int, field: LightField, rowGain: FloatArray = FloatArray(field.gridW)) {
+    /** Enhances one row ([y] of [height]) of ARGB pixels in place starting at [offset]. */
+    fun enhanceRow(
+        row: IntArray,
+        y: Int,
+        width: Int,
+        height: Int,
+        field: LightField,
+        rowGain: FloatArray = FloatArray(field.gridW),
+        offset: Int = 0
+    ) {
         val gw = field.gridW
         val gh = field.gridH
         // Grid cells are sampled at their centres
@@ -117,13 +147,13 @@ object PaperEnhancer {
             val x0 = fx.toInt()
             val x1 = min(gw - 1, x0 + 1)
             val s = rowGain[x0] + (rowGain[x1] - rowGain[x0]) * (fx - x0)
-            val c = row[x]
+            val c = row[offset + x]
             // Channel x gain in 1/256 steps, through the tone table
             val r = lut[min(LUT_MAX, (((c ushr 16) and 0xFF) * (kr * s).toInt()) shr 8)]
             val g = lut[min(LUT_MAX, (((c ushr 8) and 0xFF) * (kg * s).toInt()) shr 8)]
             val b = lut[min(LUT_MAX, ((c and 0xFF) * (kb * s).toInt()) shr 8)]
             val l = (77 * r + 150 * g + 29 * b) shr 8
-            row[x] = (c and ALPHA) or
+            row[offset + x] = (c and ALPHA) or
                 (clampByte(l + (((r - l) * SATURATION_256) shr 8)) shl 16) or
                 (clampByte(l + (((g - l) * SATURATION_256) shr 8)) shl 8) or
                 clampByte(l + (((b - l) * SATURATION_256) shr 8))
@@ -153,23 +183,6 @@ object PaperEnhancer {
     }
 
     private fun median(v: List<Float>): Float = v.sorted()[v.size / 2]
-
-    /** 3x3 local maximum. */
-    private fun dilate(src: FloatArray, w: Int, h: Int): FloatArray {
-        val out = FloatArray(src.size)
-        for (y in 0 until h) for (x in 0 until w) {
-            var m = 0f
-            for (dy in -1..1) {
-                val yy = (y + dy).coerceIn(0, h - 1) * w
-                for (dx in -1..1) {
-                    val v = src[yy + (x + dx).coerceIn(0, w - 1)]
-                    if (v > m) m = v
-                }
-            }
-            out[y * w + x] = m
-        }
-        return out
-    }
 
     /** 3x3 box blur with clamped edges. */
     private fun blur(src: FloatArray, w: Int, h: Int): FloatArray {

@@ -154,7 +154,7 @@ class PageTextTest {
         val bb = ByteBuffer.wrap(ttf)
         assertEquals(0x00010000, bb.getInt(0))
         val n = bb.getShort(4).toInt()
-        assertEquals(9, n)
+        assertEquals(10, n)
         // Whole-file checksum is the TrueType magic once checkSumAdjustment is set
         assertEquals(0xB1B0AFBAL, PdfTextLayer.checksum(ttf))
         val tags = ArrayList<String>()
@@ -166,25 +166,30 @@ class PageTextTest {
             val len = bb.getInt(rec + 12)
             assertEquals("table $tag aligned", 0, off % 4)
             assertTrue("table $tag inside the file", off + len <= ttf.size)
+            assertTrue("table $tag must be non-empty", len > 0)
             if (tag != "head") {
                 val sum = PdfTextLayer.checksum(ttf.copyOfRange(off, off + len))
                 assertEquals("checksum of $tag", bb.getInt(rec + 4).toLong() and 0xFFFFFFFFL, sum)
             }
         }
         assertEquals(tags.sorted(), tags) // the directory must be sorted by tag
-        assertEquals(listOf("cmap", "glyf", "head", "hhea", "hmtx", "loca", "maxp", "name", "post"), tags)
+        assertEquals(listOf("OS/2", "cmap", "glyf", "head", "hhea", "hmtx", "loca", "maxp", "name", "post"), tags)
     }
 
     @Test
     fun toUnicode_coversEveryCodeWithValidRanges() {
         val cmap = PdfTextLayer.toUnicodeCMap()
         val ranges = Regex("<([0-9A-F]{4})> <([0-9A-F]{4})> <([0-9A-F]{4})>").findAll(cmap).toList()
-        assertEquals(256, ranges.size)
+        assertEquals(248, ranges.size)
         for (r in ranges) {
             val (a, b, c) = r.destructured
             assertEquals(a, c)
             assertEquals(a.substring(0, 2), b.substring(0, 2)) // only the last byte may vary
+            val hi = a.substring(0, 2).toInt(16)
+            assertFalse("surrogate range $a must be excluded", hi in 0xD8..0xDF)
         }
+        assertFalse(cmap.contains("<0000> <00FF>"))
+        assertFalse(cmap.contains("<FFFF> <FF00>"))
         Regex("(\\d+) beginbfrange").findAll(cmap).forEach { assertTrue(it.groupValues[1].toInt() <= 100) }
     }
 
@@ -197,8 +202,10 @@ class PageTextTest {
         assertTrue(ops, ops.contains("/FT0 42.00 Tf"))
         assertTrue(ops, ops.contains("1 0 0 1 60.00 "))
         assertTrue(ops, ops.contains("<0049006E0076006F006900630065> Tj"))
-        // Arabic words start at the right edge of their box and run leftwards
-        assertTrue(ops, ops.contains("-1 0 0 1 460.00 "))
+        // Arabic words use positive scale starting at x0 = 10 + 0.6 * 500 = 310 with /ActualText
+        assertTrue(ops, ops.contains("1 0 0 1 310.00 "))
+        assertTrue(ops, ops.contains("/Span << /ActualText <FEFF06410627062A0648063106290020> >> BDC"))
+        assertTrue(ops, ops.contains("EMC\n"))
         assertEquals("", PdfTextLayer.contentOps(PageText(emptyList()), 0f, 0f, 1f, 1f))
     }
 

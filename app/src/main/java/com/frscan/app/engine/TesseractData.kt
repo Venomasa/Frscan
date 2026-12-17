@@ -28,13 +28,17 @@ object TesseractData {
                 for (name in FILES) {
                     val target = File(dataDir, name)
                     val tmp = File(dataDir, "$name.tmp")
-                    context.assets.open("$ASSET_DIR/$name").use { input ->
-                        FileOutputStream(tmp).use { output -> input.copyTo(output, 64 * 1024) }
-                    }
-                    if (target.exists()) target.delete()
-                    if (!tmp.renameTo(target)) {
-                        tmp.copyTo(target, overwrite = true)
+                    try {
+                        context.assets.open("$ASSET_DIR/$name").use { input ->
+                            FileOutputStream(tmp).use { output -> input.copyTo(output, 64 * 1024) }
+                        }
+                        if (!tmp.renameTo(target)) {
+                            tmp.copyTo(target, overwrite = true)
+                            tmp.delete()
+                        }
+                    } catch (t: Throwable) {
                         tmp.delete()
+                        throw t
                     }
                 }
                 marker.writeText("1")

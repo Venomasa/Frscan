@@ -38,10 +38,15 @@ private val LightColorScheme = lightColorScheme(
     surfaceContainer = Color(0xFFF3F4F6),
     surfaceContainerHigh = Color(0xFFFFFFFF),
     surfaceContainerHighest = Color(0xFFF1F5F9),
-    outline = Color(0xFFE5E7EB),
-    outlineVariant = Color(0xFFCBD5E1),
+    outline = Color(0xFFCBD5E1),
+    outlineVariant = Color(0xFFE2E8F0),
+    inverseSurface = Color(0xFF1E293B),
+    inverseOnSurface = Color(0xFFF8FAFC),
+    inversePrimary = SoftCobalt,
     error = Color(0xFFDC2626),
-    onError = Color.White
+    onError = Color.White,
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D)
 )
 
 private val DarkColorScheme = darkColorScheme(
@@ -65,13 +70,23 @@ private val DarkColorScheme = darkColorScheme(
     surfaceContainer = Color(0xFF141923),
     surfaceContainerHigh = Color(0xFF1A2130),
     surfaceContainerHighest = Color(0xFF1E2433),
-    outline = Color(0xFF283044),
-    outlineVariant = Color(0xFF334155),
+    outline = Color(0xFF334155),
+    outlineVariant = Color(0xFF283044),
+    inverseSurface = Color(0xFFE2E8F0),
+    inverseOnSurface = Color(0xFF0F172A),
+    inversePrimary = InkBlue,
     error = Color(0xFFF87171),
-    onError = Color(0xFF450A0A)
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF450A0A),
+    onErrorContainer = Color(0xFFFECACA)
 )
 
 private val FrscanTypography = Typography(
+    headlineSmall = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 22.sp,
+        lineHeight = 28.sp
+    ),
     titleLarge = TextStyle(
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
@@ -81,6 +96,11 @@ private val FrscanTypography = Typography(
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp
+    ),
+    titleSmall = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp
     ),
     bodyLarge = TextStyle(
         fontWeight = FontWeight.Normal,
@@ -92,6 +112,11 @@ private val FrscanTypography = Typography(
         fontSize = 14.sp,
         lineHeight = 20.sp
     ),
+    bodySmall = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp
+    ),
     labelLarge = TextStyle(
         fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
@@ -101,6 +126,11 @@ private val FrscanTypography = Typography(
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp
+    ),
+    labelSmall = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 14.sp
     )
 )
 

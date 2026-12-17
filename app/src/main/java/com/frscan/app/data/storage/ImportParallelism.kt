@@ -14,10 +14,19 @@ object ImportParallelism {
      * under the marketing size), [sdkInt] the Android API level: from API 26 bitmap pixels live
      * outside the Java heap, so several pages at once no longer press on the app's heap limit.
      */
-    fun pagesAtOnce(pageCount: Int, cores: Int, totalRamBytes: Long, lowRamDevice: Boolean, sdkInt: Int): Int {
-        if (pageCount < 2 || lowRamDevice || sdkInt < 26 || cores < 4) return 1
+    fun pagesAtOnce(
+        pageCount: Int,
+        cores: Int,
+        totalRamBytes: Long,
+        lowRamDevice: Boolean,
+        sdkInt: Int,
+        availRamBytes: Long = totalRamBytes,
+        lowMemory: Boolean = false
+    ): Int {
+        if (pageCount < 2 || lowRamDevice || lowMemory || sdkInt < 26 || cores < 4) return 1
+        if (availRamBytes < GB / 2) return 1
         val byRam = when {
-            totalRamBytes >= 11L * GB / 2 -> 3 // 6 GB phones and up
+            totalRamBytes >= 11L * GB / 2 && availRamBytes >= GB -> 3 // 6 GB phones and up with headroom
             totalRamBytes >= 14L * GB / 5 -> 2 // 3-4 GB phones
             else -> 1
         }

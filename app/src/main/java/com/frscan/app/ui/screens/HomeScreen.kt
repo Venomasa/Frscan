@@ -2,9 +2,12 @@ package com.frscan.app.ui.screens
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.text.format.DateUtils
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
@@ -12,12 +15,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,20 +41,25 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.TextSnippet
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
@@ -59,15 +69,14 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarResult
-import com.frscan.app.data.prefs.DocumentSort
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -83,20 +92,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -104,6 +115,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -116,27 +128,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.frscan.app.IncomingSharePayload
+import com.frscan.app.LocalAppLocked
 import com.frscan.app.MainActivity
 import com.frscan.app.R
 import com.frscan.app.data.db.DocumentWithMeta
 import com.frscan.app.data.db.FolderEntity
 import com.frscan.app.data.db.PageEntity
+import com.frscan.app.data.db.TagEntity
+import com.frscan.app.data.prefs.DocumentSort
 import com.frscan.app.data.prefs.ImportCleanMode
 import com.frscan.app.data.prefs.ImportCleanMode.Companion.rememberedAutoClean
 import com.frscan.app.data.prefs.ScannerMode
 import com.frscan.app.data.storage.ScanFileStorage
 import com.frscan.app.engine.RelativeTime
 import com.frscan.app.engine.ScannerLauncher
-import com.frscan.app.ui.prepareExternalLaunch
 import com.frscan.app.ui.components.ExportSheet
 import com.frscan.app.ui.components.FallbackCaptureDialog
 import com.frscan.app.ui.components.IdCardFlowSheet
 import com.frscan.app.ui.components.ImportCleanChoiceSheet
 import com.frscan.app.ui.components.PdfPasswordDialog
 import com.frscan.app.ui.components.ProcessingOverlay
+import com.frscan.app.ui.prepareExternalLaunch
 import com.frscan.app.ui.viewmodel.HomeEvent
 import com.frscan.app.ui.viewmodel.HomeViewModel
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
@@ -152,6 +168,22 @@ private enum class ScanTarget {
     ID_BACK
 }
 
+private val TAG_PALETTE = listOf(
+    0xFF1E40AF.toInt(),
+    0xFF0F766E.toInt(),
+    0xFF047857.toInt(),
+    0xFFB45309.toInt(),
+    0xFFB91C1C.toInt(),
+    0xFF6D28D9.toInt(),
+    0xFF334155.toInt()
+)
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
@@ -162,32 +194,47 @@ fun HomeScreen(
     onConsumeShortcut: () -> Unit,
     pendingSharePayload: IncomingSharePayload?,
     onConsumeShare: () -> Unit,
-    onOpenDocument: (Long) -> Unit,
+    onOpenDocument: (Long, Int) -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = remember(context) { context.findHostActivity() }
+    val isAppLocked = isLocked || LocalAppLocked.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val docs by viewModel.documents.collectAsState()
-    val allDocs by viewModel.allDocuments.collectAsState()
-    val folders by viewModel.folders.collectAsState()
-    val activeFolderId by viewModel.activeFolderId.collectAsState()
-    val query by viewModel.query.collectAsState()
-    val prefs by viewModel.prefs.collectAsState()
-    val isBusy by viewModel.busy.collectAsState()
-    val importProgress by viewModel.importProgress.collectAsState()
+    val docs by viewModel.documents.collectAsStateWithLifecycle()
+    val activeDocCount by viewModel.activeDocumentCount.collectAsStateWithLifecycle()
+    val folders by viewModel.folders.collectAsStateWithLifecycle()
+    val tags by viewModel.tags.collectAsStateWithLifecycle()
+    val docTagIds by viewModel.documentTagIds.collectAsStateWithLifecycle()
+    val activeFolderId by viewModel.activeFolderId.collectAsStateWithLifecycle()
+    val activeTagId by viewModel.activeTagId.collectAsStateWithLifecycle()
+    val ocrMatchPages by viewModel.ocrMatchPages.collectAsStateWithLifecycle()
+    val query by viewModel.query.collectAsStateWithLifecycle()
+    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+    val isBusy by viewModel.busy.collectAsStateWithLifecycle()
+    val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
+
+    val tagById = remember(tags) { tags.associateBy { it.id } }
 
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var selectedDocIds by remember { mutableStateOf(setOf<Long>()) }
+    val inSelectionMode = selectedDocIds.isNotEmpty()
+
     var showCreateFolder by remember { mutableStateOf(false) }
+    var showManageTags by remember { mutableStateOf(false) }
+    var tagAssignTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
     var manageFolderTarget by remember { mutableStateOf<FolderEntity?>(null) }
     var renameFolderTarget by remember { mutableStateOf<FolderEntity?>(null) }
     var deleteFolderTarget by remember { mutableStateOf<FolderEntity?>(null) }
     var renameTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
     var moveTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
+    var batchMoveOpen by remember { mutableStateOf(false) }
     var mergeTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
+    var batchMergeIds by remember { mutableStateOf<List<Long>?>(null) }
     var exportDoc by remember { mutableStateOf<Pair<DocumentWithMeta, List<PageEntity>>?>(null) }
+
     // Photos waiting for the Auto-clean / As-is choice ("\n"-joined URIs, survives rotation)
     var pendingCleanUris by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCleanLockPortrait by rememberSaveable { mutableStateOf(false) }
@@ -213,7 +260,35 @@ fun HomeScreen(
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var autoLaunchedOnce by rememberSaveable { mutableStateOf(false) }
 
+    // Prune stale selections if documents leave the visible list
+    LaunchedEffect(docs) {
+        if (selectedDocIds.isNotEmpty()) {
+            val valid = docs.map { it.id }.toSet()
+            val kept = selectedDocIds.intersect(valid)
+            if (kept.size != selectedDocIds.size) selectedDocIds = kept
+        }
+    }
+
+    // Back button exits selection -> closes search -> clears folder/tag filter
+    BackHandler(enabled = inSelectionMode || searchExpanded || activeFolderId != null || activeTagId != null) {
+        when {
+            inSelectionMode -> selectedDocIds = emptySet()
+            searchExpanded -> {
+                searchExpanded = false
+                viewModel.updateSearchQuery("")
+            }
+            activeTagId != null -> viewModel.selectTag(null)
+            activeFolderId != null -> viewModel.selectFolder(null)
+        }
+    }
+
     fun timestampLabel(): String = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
+
+    fun safeLaunch(action: () -> Unit) {
+        runCatching(action).onFailure {
+            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.no_app_available)) }
+        }
+    }
 
     fun handleIncomingUris(
         uris: List<Uri>,
@@ -319,7 +394,7 @@ fun HomeScreen(
         val tempFile = storage.createCameraTempFile()
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
         pendingCameraUriStr = uri.toString()
-        cameraLauncher.launch(uri, context.prepareExternalLaunch())
+        safeLaunch { cameraLauncher.launch(uri, context.prepareExternalLaunch()) }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -347,10 +422,12 @@ fun HomeScreen(
     fun startGalleryPicker(target: ScanTarget) {
         activeScanTargetName = target.name
         val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-        if (target == ScanTarget.DOCUMENT) {
-            galleryMultiLauncher.launch(req)
-        } else {
-            gallerySingleLauncher.launch(req)
+        safeLaunch {
+            if (target == ScanTarget.DOCUMENT) {
+                galleryMultiLauncher.launch(req)
+            } else {
+                gallerySingleLauncher.launch(req)
+            }
         }
     }
 
@@ -370,7 +447,9 @@ fun HomeScreen(
             pageLimit = pageLimit,
             galleryImportAllowed = true,
             onIntentReady = { sender ->
-                mlKitLauncher.launch(IntentSenderRequest.Builder(sender).build(), context.prepareExternalLaunch())
+                safeLaunch {
+                    mlKitLauncher.launch(IntentSenderRequest.Builder(sender).build(), context.prepareExternalLaunch())
+                }
             },
             onUnavailable = {
                 showFallbackDialog = true
@@ -382,7 +461,7 @@ fun HomeScreen(
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
-                is HomeEvent.OpenDocument -> latestOpenDocument(event.docId)
+                is HomeEvent.OpenDocument -> latestOpenDocument(event.docId, event.initialPage)
                 is HomeEvent.Message -> launch {
                     snackbarHostState.showSnackbar(event.message.resolve(context))
                 }
@@ -406,9 +485,10 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(pendingSharePayload, isLocked) {
-        if (isLocked) return@LaunchedEffect
+    LaunchedEffect(pendingSharePayload, isAppLocked, prefs.isLoaded) {
+        if (isAppLocked || !prefs.isLoaded) return@LaunchedEffect
         val payload = pendingSharePayload ?: return@LaunchedEffect
+        autoLaunchedOnce = true
         onConsumeShare()
         when (payload) {
             is IncomingSharePayload.Pdf -> {
@@ -426,29 +506,32 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(pendingShortcutAction, isLocked) {
-        if (isLocked) return@LaunchedEffect
+    LaunchedEffect(pendingShortcutAction, isAppLocked, prefs.isLoaded) {
+        if (isAppLocked || !prefs.isLoaded) return@LaunchedEffect
         when (pendingShortcutAction) {
             MainActivity.ACTION_QUICK_SCAN -> {
+                autoLaunchedOnce = true
                 onConsumeShortcut()
                 startScanner(ScanTarget.DOCUMENT)
             }
             MainActivity.ACTION_QUICK_ID_CARD -> {
+                autoLaunchedOnce = true
                 onConsumeShortcut()
                 showIdCardSheet = true
             }
             else -> {
                 val docId = MainActivity.parseOpenDocumentAction(pendingShortcutAction)
                 if (docId != null) {
+                    autoLaunchedOnce = true
                     onConsumeShortcut()
-                    onOpenDocument(docId)
+                    onOpenDocument(docId, 0)
                 }
             }
         }
     }
 
-    LaunchedEffect(prefs.isLoaded, prefs.autoLaunchScanner, isLocked) {
-        if (prefs.isLoaded && !isLocked && prefs.autoLaunchScanner && !autoLaunchedOnce &&
+    LaunchedEffect(prefs.isLoaded, prefs.autoLaunchScanner, isAppLocked) {
+        if (prefs.isLoaded && !isAppLocked && prefs.autoLaunchScanner && !autoLaunchedOnce &&
             pendingShortcutAction == null && pendingSharePayload == null
         ) {
             autoLaunchedOnce = true
@@ -456,184 +539,255 @@ fun HomeScreen(
         }
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            if (searchExpanded) {
-                val searchFocusRequester = remember { FocusRequester() }
-                LaunchedEffect(Unit) {
-                    runCatching { searchFocusRequester.requestFocus() }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                if (inSelectionMode) {
+                    val allSelectedPinned = docs
+                        .filter { it.id in selectedDocIds }
+                        .all { it.isPinned }
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = pluralStringResource(R.plurals.selected_count, selectedDocIds.size, selectedDocIds.size),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { selectedDocIds = emptySet() }) {
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cancel))
+                            }
+                        },
+                        actions = {
+                            IconButton(
+                                onClick = {
+                                    selectedDocIds = if (selectedDocIds.size == docs.size) {
+                                        emptySet()
+                                    } else {
+                                        docs.map { it.id }.toSet()
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Default.SelectAll, contentDescription = stringResource(R.string.select_all))
+                            }
+                            IconButton(
+                                onClick = {
+                                    val ids = selectedDocIds
+                                    selectedDocIds = emptySet()
+                                    viewModel.setPinnedBatch(ids, !allSelectedPinned)
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (allSelectedPinned) Icons.Outlined.PushPin else Icons.Default.PushPin,
+                                    contentDescription = stringResource(if (allSelectedPinned) R.string.unpin else R.string.pin_to_top)
+                                )
+                            }
+                            IconButton(onClick = { batchMoveOpen = true }) {
+                                Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = stringResource(R.string.move_to_folder))
+                            }
+                            if (selectedDocIds.size >= 2) {
+                                IconButton(
+                                    onClick = {
+                                        val ordered = docs.filter { it.id in selectedDocIds }.map { it.id }
+                                        selectedDocIds = emptySet()
+                                        batchMergeIds = ordered
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Merge, contentDescription = stringResource(R.string.merge_action))
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    val ids = selectedDocIds
+                                    selectedDocIds = emptySet()
+                                    viewModel.moveToTrashBatch(ids)
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = stringResource(R.string.move_to_trash),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    )
+                } else if (searchExpanded) {
+                    val searchFocusRequester = remember { FocusRequester() }
+                    LaunchedEffect(Unit) {
+                        runCatching { searchFocusRequester.requestFocus() }
+                    }
+                    TopAppBar(
+                        title = {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = viewModel::updateSearchQuery,
+                                placeholder = { Text(stringResource(R.string.search_documents)) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = {
+                                searchExpanded = false
+                                viewModel.updateSearchQuery("")
+                            }) {
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.clear))
+                            }
+                        }
+                    )
+                } else {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                        },
+                        actions = {
+                            IconButton(onClick = { searchExpanded = true }) {
+                                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.search))
+                            }
+                            Box {
+                                IconButton(onClick = { sortMenuExpanded = true }) {
+                                    Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = stringResource(R.string.sort_by))
+                                }
+                                DropdownMenu(
+                                    expanded = sortMenuExpanded,
+                                    onDismissRequest = { sortMenuExpanded = false }
+                                ) {
+                                    listOf(
+                                        DocumentSort.UPDATED to R.string.sort_updated,
+                                        DocumentSort.NAME to R.string.sort_name,
+                                        DocumentSort.SIZE to R.string.sort_size,
+                                        DocumentSort.OLDEST to R.string.sort_oldest
+                                    ).forEach { (option, label) ->
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(label)) },
+                                            trailingIcon = {
+                                                if (prefs.documentSort == option) {
+                                                    Icon(Icons.Default.Check, contentDescription = null)
+                                                }
+                                            },
+                                            onClick = {
+                                                sortMenuExpanded = false
+                                                viewModel.setDocumentSort(option)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(onClick = { viewModel.toggleGridView(!prefs.viewAsGrid) }) {
+                                Icon(
+                                    imageVector = if (prefs.viewAsGrid) Icons.AutoMirrored.Filled.ViewList
+                                    else Icons.Default.GridView,
+                                    contentDescription = stringResource(
+                                        if (prefs.viewAsGrid) R.string.list_view else R.string.grid_view
+                                    )
+                                )
+                            }
+                            IconButton(onClick = onOpenSettings) {
+                                Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings))
+                            }
+                        }
+                    )
                 }
-                TopAppBar(
-                    title = {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = viewModel::updateSearchQuery,
-                            placeholder = { Text(stringResource(R.string.search_documents)) },
-                            singleLine = true,
+            },
+            bottomBar = {
+                if (!searchExpanded && !inSelectionMode) {
+                    Surface(
+                        tonalElevation = 2.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .focusRequester(searchFocusRequester)
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = {
-                            searchExpanded = false
-                            viewModel.updateSearchQuery("")
-                        }) {
-                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.clear))
-                        }
-                    }
-                )
-            } else {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                    },
-                    actions = {
-                        IconButton(onClick = { searchExpanded = true }) {
-                            Icon(Icons.Default.Search, contentDescription = stringResource(R.string.search))
-                        }
-                        Box {
-                            IconButton(onClick = { sortMenuExpanded = true }) {
-                                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = stringResource(R.string.sort_by))
-                            }
-                            DropdownMenu(
-                                expanded = sortMenuExpanded,
-                                onDismissRequest = { sortMenuExpanded = false }
+                                .navigationBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showIdCardSheet = true },
+                                enabled = !isBusy,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                             ) {
-                                listOf(
-                                    DocumentSort.UPDATED to R.string.sort_updated,
-                                    DocumentSort.NAME to R.string.sort_name,
-                                    DocumentSort.SIZE to R.string.sort_size,
-                                    DocumentSort.OLDEST to R.string.sort_oldest
-                                ).forEach { (option, label) ->
+                                Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.id_card_mode),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Box {
+                                OutlinedButton(
+                                    onClick = { importMenuExpanded = true },
+                                    enabled = !isBusy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                                ) {
+                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.import_photos),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = importMenuExpanded,
+                                    onDismissRequest = { importMenuExpanded = false }
+                                ) {
                                     DropdownMenuItem(
-                                        text = { Text(stringResource(label)) },
-                                        trailingIcon = {
-                                            if (prefs.documentSort == option) {
-                                                Icon(Icons.Default.Check, contentDescription = null)
-                                            }
-                                        },
+                                        text = { Text(stringResource(R.string.import_photos_gallery)) },
+                                        leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
                                         onClick = {
-                                            sortMenuExpanded = false
-                                            viewModel.setDocumentSort(option)
+                                            importMenuExpanded = false
+                                            startGalleryPicker(ScanTarget.DOCUMENT)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.import_pdf_file)) },
+                                        leadingIcon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null) },
+                                        onClick = {
+                                            importMenuExpanded = false
+                                            safeLaunch { pdfImportLauncher.launch(arrayOf("application/pdf")) }
                                         }
                                     )
                                 }
                             }
-                        }
-                        IconButton(onClick = { viewModel.toggleGridView(!prefs.viewAsGrid) }) {
-                            Icon(
-                                imageVector = if (prefs.viewAsGrid) Icons.AutoMirrored.Filled.ViewList
-                                else Icons.Default.GridView,
-                                contentDescription = stringResource(
-                                    if (prefs.viewAsGrid) R.string.list_view else R.string.grid_view
-                                )
-                            )
-                        }
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings))
-                        }
-                    }
-                )
-            }
-        },
-        bottomBar = {
-            Surface(
-                tonalElevation = 2.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { showIdCardSheet = true },
-                        enabled = !isBusy,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
-                    ) {
-                        Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.id_card_mode),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
 
-                    Box {
-                        OutlinedButton(
-                            onClick = { importMenuExpanded = true },
-                            enabled = !isBusy,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
-                        ) {
-                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.import_photos),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = importMenuExpanded,
-                            onDismissRequest = { importMenuExpanded = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.import_photos_gallery)) },
-                                leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
-                                onClick = {
-                                    importMenuExpanded = false
-                                    startGalleryPicker(ScanTarget.DOCUMENT)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.import_pdf_file)) },
-                                leadingIcon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null) },
-                                onClick = {
-                                    importMenuExpanded = false
-                                    pdfImportLauncher.launch(arrayOf("application/pdf"))
+                            Spacer(Modifier.weight(1f))
+
+                            ExtendedFloatingActionButton(
+                                onClick = { if (!isBusy) startScanner(ScanTarget.DOCUMENT) },
+                                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 0.dp),
+                                icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.scan_document),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             )
                         }
                     }
-
-                    Spacer(Modifier.weight(1f))
-
-                    ExtendedFloatingActionButton(
-                        onClick = { if (!isBusy) startScanner(ScanTarget.DOCUMENT) },
-                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 0.dp),
-                        icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                        text = {
-                            Text(
-                                text = stringResource(R.string.scan_document),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    )
                 }
             }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Folder chips row: one shared chip shape so All, folders and New folder line up
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                // Folder chips row
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -666,29 +820,77 @@ fun HomeScreen(
                             onClick = { showCreateFolder = true }
                         )
                     }
+                    item {
+                        FolderChip(
+                            label = stringResource(R.string.tags),
+                            icon = Icons.AutoMirrored.Filled.Label,
+                            selected = activeTagId != null,
+                            outlinedAccent = activeTagId == null,
+                            onClick = { showManageTags = true }
+                        )
+                    }
+                }
+
+                // Active tags filter strip (shown automatically when user has created tags)
+                if (tags.isNotEmpty()) {
+                    LazyRow(
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(tags, key = { it.id }) { tag ->
+                            val isSelected = activeTagId == tag.id
+                            TagFilterChip(
+                                tag = tag,
+                                selected = isSelected,
+                                onClick = { viewModel.selectTag(tag.id) },
+                                onLongClick = { showManageTags = true }
+                            )
+                        }
+                    }
                 }
 
                 if (docs.isEmpty()) {
                     EmptyDocumentsState(
                         isSearching = query.isNotBlank(),
+                        hasFolderFilter = activeFolderId != null,
+                        hasTagFilter = activeTagId != null,
+                        hasAnyDocuments = activeDocCount > 0,
                         onScan = { startScanner(ScanTarget.DOCUMENT) },
                         onIdCard = { showIdCardSheet = true }
                     )
                 } else if (prefs.viewAsGrid) {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
+                        columns = GridCells.Adaptive(minSize = 160.dp),
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(docs, key = { it.id }) { doc ->
+                            val isSelected = doc.id in selectedDocIds
+                            val docTags = docTagIds[doc.id].orEmpty().mapNotNull { tagById[it] }
+                            val ocrPage = ocrMatchPages[doc.id]
                             DocumentGridCard(
                                 doc = doc,
-                                canMerge = allDocs.size > 1,
-                                onClick = { onOpenDocument(doc.id) },
+                                docTags = docTags,
+                                ocrMatchedPageIndex = ocrPage,
+                                selected = isSelected,
+                                inSelectionMode = inSelectionMode,
+                                canMerge = activeDocCount > 1,
+                                onClick = {
+                                    if (inSelectionMode) {
+                                        selectedDocIds = if (isSelected) selectedDocIds - doc.id else selectedDocIds + doc.id
+                                    } else {
+                                        onOpenDocument(doc.id, ocrPage ?: 0)
+                                    }
+                                },
+                                onLongClick = {
+                                    selectedDocIds = if (isSelected) selectedDocIds - doc.id else selectedDocIds + doc.id
+                                },
                                 onRename = { renameTarget = doc },
                                 onMove = { moveTarget = doc },
+                                onTags = { tagAssignTarget = doc },
                                 onMerge = { mergeTarget = doc },
                                 onExport = {
                                     scope.launch {
@@ -708,12 +910,29 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(docs, key = { it.id }) { doc ->
+                            val isSelected = doc.id in selectedDocIds
+                            val docTags = docTagIds[doc.id].orEmpty().mapNotNull { tagById[it] }
+                            val ocrPage = ocrMatchPages[doc.id]
                             DocumentListCard(
                                 doc = doc,
-                                canMerge = allDocs.size > 1,
-                                onClick = { onOpenDocument(doc.id) },
+                                docTags = docTags,
+                                ocrMatchedPageIndex = ocrPage,
+                                selected = isSelected,
+                                inSelectionMode = inSelectionMode,
+                                canMerge = activeDocCount > 1,
+                                onClick = {
+                                    if (inSelectionMode) {
+                                        selectedDocIds = if (isSelected) selectedDocIds - doc.id else selectedDocIds + doc.id
+                                    } else {
+                                        onOpenDocument(doc.id, ocrPage ?: 0)
+                                    }
+                                },
+                                onLongClick = {
+                                    selectedDocIds = if (isSelected) selectedDocIds - doc.id else selectedDocIds + doc.id
+                                },
                                 onRename = { renameTarget = doc },
                                 onMove = { moveTarget = doc },
+                                onTags = { tagAssignTarget = doc },
                                 onMerge = { mergeTarget = doc },
                                 onExport = {
                                     scope.launch {
@@ -728,29 +947,32 @@ fun HomeScreen(
                     }
                 }
             }
+        }
 
-            val progress = importProgress
-            if (progress != null) {
-                ProcessingOverlay(progress = progress, onCancel = { viewModel.cancelImport() })
-            } else if (isBusy) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    awaitPointerEvent().changes.forEach { it.consume() }
-                                }
+        // Full-screen overlay outside Scaffold so top & bottom bars cannot be tapped while busy
+        val progress = importProgress
+        if (progress != null) {
+            ProcessingOverlay(progress = progress, onCancel = { viewModel.cancelImport() })
+        } else if (isBusy) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
                             }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator()
-                }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator()
             }
         }
     }
+
+    if (isAppLocked) return
 
     if (showFallbackDialog) {
         FallbackCaptureDialog(
@@ -768,7 +990,7 @@ fun HomeScreen(
             onScanBack = { startScanner(ScanTarget.ID_BACK) },
             onPickFrontGallery = { startGalleryPicker(ScanTarget.ID_FRONT) },
             onPickBackGallery = { startGalleryPicker(ScanTarget.ID_BACK) },
-            onCombine = {
+            onCombine = { template, frontRot, backRot ->
                 val f = idFrontUri
                 val b = idBackUri
                 if (f != null && b != null) {
@@ -781,7 +1003,10 @@ fun HomeScreen(
                         frontApplyExif = idFrontApplyExif,
                         frontLockPortrait = idFrontLockPortrait,
                         backApplyExif = idBackApplyExif,
-                        backLockPortrait = idBackLockPortrait
+                        backLockPortrait = idBackLockPortrait,
+                        template = template,
+                        frontRotationDeg = frontRot,
+                        backRotationDeg = backRot
                     )
                 }
             },
@@ -800,6 +1025,27 @@ fun HomeScreen(
                 showCreateFolder = false
             },
             onDismiss = { showCreateFolder = false }
+        )
+    }
+
+    if (showManageTags) {
+        ManageTagsDialog(
+            tags = tags,
+            onCreateTag = { name, color -> viewModel.createTag(name, color) },
+            onDeleteTag = { tagId -> viewModel.deleteTag(tagId) },
+            onDismiss = { showManageTags = false }
+        )
+    }
+
+    tagAssignTarget?.let { target ->
+        val attached = docTagIds[target.id].orEmpty()
+        AssignTagsDialog(
+            docTitle = target.title,
+            tags = tags,
+            attachedTagIds = attached,
+            onToggle = { tagId, attach -> viewModel.toggleDocumentTag(target.id, tagId, attach) },
+            onCreateTag = { name, color -> viewModel.createTag(name, color) },
+            onDismiss = { tagAssignTarget = null }
         )
     }
 
@@ -870,10 +1116,16 @@ fun HomeScreen(
             title = { Text(stringResource(R.string.delete_folder_title)) },
             text = { Text(stringResource(R.string.delete_folder_message, folder.name)) },
             confirmButton = {
-                Button(onClick = {
-                    viewModel.deleteFolder(folder.id)
-                    deleteFolderTarget = null
-                }) {
+                Button(
+                    onClick = {
+                        viewModel.deleteFolder(folder.id)
+                        deleteFolderTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
                     Text(stringResource(R.string.delete))
                 }
             },
@@ -909,6 +1161,35 @@ fun HomeScreen(
                 moveTarget = null
             },
             onDismiss = { moveTarget = null }
+        )
+    }
+
+    if (batchMoveOpen) {
+        MoveFolderDialog(
+            folders = folders,
+            currentFolderId = activeFolderId,
+            onSelect = { chosen ->
+                val ids = selectedDocIds
+                selectedDocIds = emptySet()
+                batchMoveOpen = false
+                viewModel.moveDocuments(ids, chosen)
+            },
+            onDismiss = { batchMoveOpen = false }
+        )
+    }
+
+    batchMergeIds?.let { ids ->
+        val firstTitle = docs.firstOrNull { it.id == ids.firstOrNull() }?.title ?: stringResource(R.string.default_scan_title, timestampLabel())
+        TextInputDialog(
+            title = stringResource(R.string.merge_documents_title),
+            label = stringResource(R.string.merged_title_label),
+            initialValue = firstTitle,
+            confirmLabel = stringResource(R.string.merge_action),
+            onConfirm = { mergedTitle ->
+                batchMergeIds = null
+                viewModel.mergeDocuments(ids, mergedTitle)
+            },
+            onDismiss = { batchMergeIds = null }
         )
     }
 
@@ -953,7 +1234,7 @@ fun HomeScreen(
     mergeTarget?.let { anchor ->
         MergeDocumentsDialog(
             anchorDoc = anchor,
-            otherDocs = allDocs.filter { it.id != anchor.id },
+            otherDocs = docs.filter { it.id != anchor.id },
             onMerge = { selectedOtherIds, mergedTitle ->
                 mergeTarget = null
                 viewModel.mergeDocuments(listOf(anchor.id) + selectedOtherIds, mergedTitle)
@@ -983,9 +1264,24 @@ fun HomeScreen(
 @Composable
 private fun EmptyDocumentsState(
     isSearching: Boolean,
+    hasFolderFilter: Boolean,
+    hasTagFilter: Boolean,
+    hasAnyDocuments: Boolean,
     onScan: () -> Unit,
     onIdCard: () -> Unit
 ) {
+    val titleRes = when {
+        isSearching -> R.string.no_search_results
+        hasTagFilter -> R.string.empty_tag_title
+        hasFolderFilter -> R.string.empty_folder_title
+        else -> R.string.empty_title
+    }
+    val subtitleRes = when {
+        isSearching -> null
+        hasTagFilter -> R.string.empty_tag_subtitle
+        hasFolderFilter -> R.string.empty_folder_subtitle
+        else -> R.string.empty_subtitle
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1001,18 +1297,20 @@ private fun EmptyDocumentsState(
         )
         Spacer(Modifier.height(16.dp))
         Text(
-            text = stringResource(if (isSearching) R.string.no_search_results else R.string.empty_title),
+            text = stringResource(titleRes),
             style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center
         )
-        if (!isSearching) {
+        if (subtitleRes != null) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = stringResource(R.string.empty_subtitle),
+                text = stringResource(subtitleRes),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
+        }
+        if (!isSearching && !hasAnyDocuments) {
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = onScan) {
@@ -1030,13 +1328,20 @@ private fun EmptyDocumentsState(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DocumentListCard(
     doc: DocumentWithMeta,
+    docTags: List<TagEntity>,
+    ocrMatchedPageIndex: Int?,
+    selected: Boolean,
+    inSelectionMode: Boolean,
     canMerge: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
+    onTags: () -> Unit,
     onMerge: () -> Unit,
     onExport: () -> Unit,
     onTogglePin: () -> Unit,
@@ -1047,22 +1352,46 @@ private fun DocumentListCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        )
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            DocumentCoverThumb(
-                thumbPath = doc.coverThumbPath,
-                cacheKeySuffix = doc.coverUpdatedAt,
-                modifier = Modifier
-                    .size(width = 58.dp, height = 76.dp)
-                    .clip(RoundedCornerShape(8.dp))
-            )
+            Box {
+                DocumentCoverThumb(
+                    thumbPath = doc.coverThumbPath,
+                    cacheKeySuffix = doc.coverUpdatedAt,
+                    modifier = Modifier
+                        .size(width = 58.dp, height = 76.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(3.dp)
+                            .size(20.dp)
+                            .background(MaterialTheme.colorScheme.surface, CircleShape)
+                    )
+                }
+            }
 
             Spacer(Modifier.width(12.dp))
 
@@ -1097,36 +1426,69 @@ private fun DocumentListCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (ocrMatchedPageIndex != null || docTags.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (ocrMatchedPageIndex != null) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.ocr_match_page, ocrMatchedPageIndex + 1),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        docTags.take(2).forEach { tag ->
+                            MiniTagPill(tag)
+                        }
+                    }
+                }
             }
 
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.more_options))
+            if (!inSelectionMode) {
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.more_options))
+                    }
+                    DocumentOverflowMenu(
+                        expanded = menuOpen,
+                        canMerge = canMerge,
+                        onDismiss = { menuOpen = false },
+                        onExport = onExport,
+                        onRename = onRename,
+                        onMove = onMove,
+                        onTags = onTags,
+                        onMerge = onMerge,
+                        isPinned = doc.isPinned,
+                        onTogglePin = onTogglePin,
+                        onDelete = onDelete
+                    )
                 }
-                DocumentOverflowMenu(
-                    expanded = menuOpen,
-                    canMerge = canMerge,
-                    onDismiss = { menuOpen = false },
-                    onExport = onExport,
-                    onRename = onRename,
-                    onMove = onMove,
-                    onMerge = onMerge,
-                    isPinned = doc.isPinned,
-                    onTogglePin = onTogglePin,
-                    onDelete = onDelete
-                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DocumentGridCard(
     doc: DocumentWithMeta,
+    docTags: List<TagEntity>,
+    ocrMatchedPageIndex: Int?,
+    selected: Boolean,
+    inSelectionMode: Boolean,
     canMerge: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
+    onTags: () -> Unit,
     onMerge: () -> Unit,
     onExport: () -> Unit,
     onTogglePin: () -> Unit,
@@ -1137,19 +1499,59 @@ private fun DocumentGridCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        )
     ) {
         Column {
-            DocumentCoverThumb(
-                thumbPath = doc.coverThumbPath,
-                cacheKeySuffix = doc.coverUpdatedAt,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(0.8f)
-            )
+            Box {
+                DocumentCoverThumb(
+                    thumbPath = doc.coverThumbPath,
+                    cacheKeySuffix = doc.coverUpdatedAt,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(0.8f)
+                )
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .size(24.dp)
+                            .background(MaterialTheme.colorScheme.surface, CircleShape)
+                    )
+                }
+                if (ocrMatchedPageIndex != null) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ocr_match_page, ocrMatchedPageIndex + 1),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1172,27 +1574,316 @@ private fun DocumentGridCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-                Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.more_options))
+                    if (docTags.isNotEmpty()) {
+                        Spacer(Modifier.height(3.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            docTags.take(2).forEach { MiniTagPill(it) }
+                        }
                     }
-                    DocumentOverflowMenu(
-                        expanded = menuOpen,
-                        canMerge = canMerge,
-                        onDismiss = { menuOpen = false },
-                        onExport = onExport,
-                        onRename = onRename,
-                        onMove = onMove,
-                        onMerge = onMerge,
-                        isPinned = doc.isPinned,
-                        onTogglePin = onTogglePin,
-                        onDelete = onDelete
-                    )
+                }
+                if (!inSelectionMode) {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.more_options))
+                        }
+                        DocumentOverflowMenu(
+                            expanded = menuOpen,
+                            canMerge = canMerge,
+                            onDismiss = { menuOpen = false },
+                            onExport = onExport,
+                            onRename = onRename,
+                            onMove = onMove,
+                            onTags = onTags,
+                            onMerge = onMerge,
+                            isPinned = doc.isPinned,
+                            onTogglePin = onTogglePin,
+                            onDelete = onDelete
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun MiniTagPill(tag: TagEntity) {
+    val dotColor = Color(tag.colorArgb)
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .background(dotColor, CircleShape)
+            )
+            Text(
+                text = tag.name,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TagFilterChip(
+    tag: TagEntity,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val dotColor = Color(tag.colorArgb)
+    val shape = RoundedCornerShape(8.dp)
+    Surface(
+        shape = shape,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        ),
+        modifier = Modifier
+            .height(30.dp)
+            .clip(shape)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(dotColor, CircleShape)
+            )
+            Text(
+                text = tag.name,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ManageTagsDialog(
+    tags: List<TagEntity>,
+    onCreateTag: (String, Int) -> Unit,
+    onDeleteTag: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var selectedColor by remember { mutableIntStateOf(TAG_PALETTE.first()) }
+    var confirmDelete by remember { mutableStateOf<TagEntity?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.manage_tags)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it.take(32) },
+                        label = { Text(stringResource(R.string.tag_name_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        enabled = name.isNotBlank(),
+                        onClick = {
+                            onCreateTag(name.trim(), selectedColor)
+                            name = ""
+                        }
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.new_tag))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TAG_PALETTE.forEach { argb ->
+                        val active = argb == selectedColor
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .then(
+                                    if (active) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                    else Modifier
+                                )
+                                .clickable { selectedColor = argb },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (active) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (tags.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.no_tags_yet),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .height(160.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        tags.forEach { tag ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .background(Color(tag.colorArgb), CircleShape)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = tag.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { confirmDelete = tag }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = stringResource(R.string.delete),
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        }
+    )
+
+    confirmDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text(target.name) },
+            text = { Text(stringResource(R.string.delete_tag_confirm, target.name)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteTag(target.id)
+                        confirmDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = null }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AssignTagsDialog(
+    docTitle: String,
+    tags: List<TagEntity>,
+    attachedTagIds: Set<Long>,
+    onToggle: (Long, Boolean) -> Unit,
+    onCreateTag: (String, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var quickName by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = docTitle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (tags.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.no_tags_yet),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        tags.forEach { tag ->
+                            val attached = tag.id in attachedTagIds
+                            TagFilterChip(
+                                tag = tag,
+                                selected = attached,
+                                onClick = { onToggle(tag.id, !attached) },
+                                onLongClick = {}
+                            )
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = quickName,
+                        onValueChange = { quickName = it.take(32) },
+                        label = { Text(stringResource(R.string.new_tag)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        enabled = quickName.isNotBlank(),
+                        onClick = {
+                            onCreateTag(quickName.trim(), TAG_PALETTE[tags.size % TAG_PALETTE.size])
+                            quickName = ""
+                        }
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.create))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        }
+    )
 }
 
 @Composable
@@ -1247,6 +1938,7 @@ private fun DocumentOverflowMenu(
     onExport: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
+    onTags: () -> Unit,
     onMerge: () -> Unit,
     isPinned: Boolean,
     onTogglePin: () -> Unit,
@@ -1277,6 +1969,14 @@ private fun DocumentOverflowMenu(
             onClick = {
                 onDismiss()
                 onRename()
+            }
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.tags)) },
+            leadingIcon = { Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null) },
+            onClick = {
+                onDismiss()
+                onTags()
             }
         )
         DropdownMenuItem(

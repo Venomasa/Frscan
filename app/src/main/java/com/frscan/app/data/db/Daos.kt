@@ -2,6 +2,7 @@ package com.frscan.app.data.db
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
@@ -36,11 +37,40 @@ interface DocumentDao {
         FROM documents d
         WHERE d.deletedAt IS NULL
           AND (:folderId IS NULL OR d.folderId = :folderId)
+          AND (:tagId IS NULL OR EXISTS (SELECT 1 FROM document_tags dt WHERE dt.documentId = d.id AND dt.tagId = :tagId))
           AND (:query = '' OR d.title LIKE '%' || :query || '%' ESCAPE '\')
         ORDER BY d.isPinned DESC, d.updatedAt DESC
         """
     )
-    fun observeDocuments(folderId: Long?, query: String): Flow<List<DocumentWithMeta>>
+    fun observeDocuments(folderId: Long?, query: String, tagId: Long? = null): Flow<List<DocumentWithMeta>>
+
+    @Query(
+        """
+        SELECT d.id, d.title, d.folderId, d.createdAt, d.updatedAt, d.isIdCard, d.isPinned, d.deletedAt,
+            (SELECT COUNT(*) FROM pages p WHERE p.documentId = d.id) AS pageCount,
+            (SELECT p.thumbPath FROM pages p WHERE p.documentId = d.id ORDER BY p.pageIndex ASC LIMIT 1) AS coverThumbPath,
+            COALESCE((SELECT p.updatedAt FROM pages p WHERE p.documentId = d.id ORDER BY p.pageIndex ASC LIMIT 1), d.updatedAt) AS coverUpdatedAt
+        FROM documents d
+        WHERE d.deletedAt IS NULL
+          AND (:folderId IS NULL OR d.folderId = :folderId)
+          AND (:tagId IS NULL OR EXISTS (SELECT 1 FROM document_tags dt WHERE dt.documentId = d.id AND dt.tagId = :tagId))
+          AND (
+              d.title LIKE '%' || :query || '%' ESCAPE '\'
+              OR d.id IN (
+                  SELECT o.documentId FROM page_ocr o
+                  JOIN page_ocr_fts ON o.rowid = page_ocr_fts.docid
+                  WHERE page_ocr_fts MATCH :ftsQuery
+              )
+          )
+        ORDER BY d.isPinned DESC, d.updatedAt DESC
+        """
+    )
+    fun observeDocumentsWithOcr(
+        folderId: Long?,
+        query: String,
+        ftsQuery: String,
+        tagId: Long? = null
+    ): Flow<List<DocumentWithMeta>>
 
     @Query(
         """
@@ -71,9 +101,30 @@ interface DocumentDao {
     @Query("SELECT * FROM documents WHERE deletedAt IS NULL ORDER BY isPinned DESC, updatedAt DESC LIMIT :limit")
     suspend fun getRecent(limit: Int): List<DocumentEntity>
 
-    /** Emits whenever any document changes, for refreshing the widget. */
-    @Query("SELECT COUNT(*) || ':' || COALESCE(MAX(updatedAt), 0) || ':' || COALESCE(SUM(isPinned), 0) || ':' || COALESCE(SUM(deletedAt IS NOT NULL), 0) FROM documents")
+    /** Emits whenever the widget's top-3 recent active documents change (including pin swaps or renames). */
+    @Query(
+        """
+        SELECT COALESCE(GROUP_CONCAT(id || ':' || title || ':' || updatedAt || ':' || isPinned, '|'), '')
+        FROM (SELECT id, title, updatedAt, isPinned FROM documents WHERE deletedAt IS NULL ORDER BY isPinned DESC, updatedAt DESC LIMIT 3)
+        """
+    )
     fun observeChangeToken(): Flow<String>
+
+    /** Snapshot fingerprint of active documents/pages used to skip unchanged automatic backups. */
+    @Query(
+        """
+        SELECT (SELECT COUNT(*) FROM documents WHERE deletedAt IS NULL) || ':' ||
+               COALESCE((SELECT MAX(updatedAt) FROM documents WHERE deletedAt IS NULL), 0) || ':' ||
+               (SELECT COUNT(*) FROM pages p JOIN documents d ON p.documentId = d.id WHERE d.deletedAt IS NULL)
+        """
+    )
+    suspend fun getLibrarySnapshotToken(): String
+
+    @Query("SELECT COUNT(*) FROM documents WHERE deletedAt IS NULL")
+    fun observeActiveCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM documents WHERE deletedAt IS NULL")
+    suspend fun countActive(): Int
 
     @Query("SELECT * FROM documents WHERE deletedAt IS NULL ORDER BY createdAt ASC")
     suspend fun getAllActive(): List<DocumentEntity>
@@ -85,7 +136,7 @@ interface DocumentDao {
     @Query("SELECT id FROM documents")
     suspend fun getAllDocumentIds(): List<Long>
 
-    @Query("SELECT * FROM documents WHERE id = :docId LIMIT 1")
+    @Query("SELECT * FROM documents WHERE id = :docId AND deletedAt IS NULL LIMIT 1")
     fun observeById(docId: Long): Flow<DocumentEntity?>
 
     @Query("SELECT * FROM documents WHERE id = :docId LIMIT 1")
@@ -143,21 +194,17 @@ interface PageDao {
     }
 
     @Transaction
-    suspend fun insertPageAfter(docId: Long, afterIndex: Int, newPage: PageEntity): Long {
-        shiftIndicesAfter(docId, afterIndex)
-        return insert(newPage)
-    }
-
-    @Transaction
     suspend fun replaceAndInsertSplitPage(
         originalPageId: Long,
         updatedAt: Long,
-        secondPageTemplate: PageEntity
+        secondPageTemplate: PageEntity,
+        firstProcessedPath: String? = null
     ): Boolean {
         val current = getById(originalPageId) ?: return false
         // The first half is a new image: it no longer matches the Auto-clean source or the PDF page
         update(
             current.copy(
+                processedPath = firstProcessedPath ?: current.processedPath,
                 rotationDegrees = 0,
                 updatedAt = updatedAt,
                 sourcePath = null,
@@ -169,6 +216,9 @@ interface PageDao {
         insert(secondPageTemplate.copy(pageIndex = current.pageIndex + 1, updatedAt = updatedAt))
         return true
     }
+
+    @Query("UPDATE pages SET pdfSourcePath = NULL, pdfPageIndex = NULL WHERE documentId = :docId AND pdfSourcePath = :pdfSourcePath")
+    suspend fun unlinkPdfSourceInDocument(docId: Long, pdfSourcePath: String): Int
 
     @Query("SELECT DISTINCT pdfSourcePath FROM pages WHERE pdfSourcePath IS NOT NULL")
     suspend fun getReferencedPdfSources(): List<String>
@@ -182,16 +232,49 @@ interface PageDao {
     @Query("DELETE FROM pages WHERE id = :pageId")
     suspend fun deleteById(pageId: Long)
 
+    @Query("DELETE FROM pages WHERE documentId = :docId AND id IN (:pageIds)")
+    suspend fun deleteByIds(docId: Long, pageIds: Collection<Long>)
+
     @Query("UPDATE pages SET pageIndex = :newIndex WHERE id = :pageId")
     suspend fun updatePageIndex(pageId: Long, newIndex: Int)
 
+    @Query("UPDATE pages SET pageIndex = pageIndex - 1 WHERE documentId = :docId AND pageIndex > :deletedIndex")
+    suspend fun compactIndicesAfter(docId: Long, deletedIndex: Int)
+
     @Transaction
     suspend fun deleteAndCompact(docId: Long, pageId: Long) {
+        val target = getById(pageId) ?: return
         deleteById(pageId)
+        compactIndicesAfter(docId, target.pageIndex)
+    }
+
+    @Transaction
+    suspend fun deletePagesAndCompact(docId: Long, pageIds: Collection<Long>) {
+        if (pageIds.isEmpty()) return
+        deleteByIds(docId, pageIds)
         val remaining = getPages(docId)
         remaining.forEachIndexed { idx, page ->
-            if (page.pageIndex != idx) {
-                updatePageIndex(page.id, idx)
+            if (page.pageIndex != idx) updatePageIndex(page.id, idx)
+        }
+    }
+
+    @Transaction
+    suspend fun reorderPages(docId: Long, orderedPageIds: List<Long>) {
+        val current = getPages(docId)
+        val byId = current.associateBy { it.id }
+        val seen = HashSet<Long>(orderedPageIds.size)
+        var idx = 0
+        for (id in orderedPageIds) {
+            val p = byId[id] ?: continue
+            if (seen.add(id)) {
+                if (p.pageIndex != idx) updatePageIndex(id, idx)
+                idx++
+            }
+        }
+        for (p in current) {
+            if (seen.add(p.id)) {
+                if (p.pageIndex != idx) updatePageIndex(p.id, idx)
+                idx++
             }
         }
     }
@@ -211,4 +294,77 @@ interface PageDao {
             updatePageIndex(second.id, first.pageIndex)
         }
     }
+}
+
+@Dao
+interface PageOcrDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: PageOcrEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entries: List<PageOcrEntity>)
+
+    @Query("SELECT * FROM page_ocr WHERE pageId = :pageId LIMIT 1")
+    suspend fun getForPage(pageId: Long): PageOcrEntity?
+
+    @Query("SELECT * FROM page_ocr WHERE documentId = :docId")
+    suspend fun getForDocument(docId: Long): List<PageOcrEntity>
+
+    @Query("DELETE FROM page_ocr WHERE pageId = :pageId")
+    suspend fun deleteForPage(pageId: Long)
+
+    @Query(
+        """
+        SELECT o.documentId AS documentId, MIN(p.pageIndex) AS pageIndex
+        FROM page_ocr o
+        JOIN page_ocr_fts ON o.rowid = page_ocr_fts.docid
+        JOIN pages p ON p.id = o.pageId
+        WHERE page_ocr_fts MATCH :ftsQuery
+        GROUP BY o.documentId
+        """
+    )
+    suspend fun findFirstMatchingPages(ftsQuery: String): List<OcrSearchHit>
+}
+
+@Dao
+interface TagDao {
+    @Query("SELECT * FROM tags ORDER BY name COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<TagEntity>>
+
+    @Query("SELECT * FROM tags ORDER BY name COLLATE NOCASE ASC")
+    suspend fun getAll(): List<TagEntity>
+
+    @Query("SELECT * FROM tags WHERE LOWER(name) = LOWER(:name) LIMIT 1")
+    suspend fun findByName(name: String): TagEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(tag: TagEntity): Long
+
+    @Query("UPDATE tags SET name = :name WHERE id = :tagId")
+    suspend fun rename(tagId: Long, name: String)
+
+    @Query("DELETE FROM tags WHERE id = :tagId")
+    suspend fun deleteById(tagId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addToDocument(ref: DocumentTagCrossRef)
+
+    @Query("DELETE FROM document_tags WHERE documentId = :docId AND tagId = :tagId")
+    suspend fun removeFromDocument(docId: Long, tagId: Long)
+
+    @Query(
+        """
+        SELECT t.* FROM tags t
+        JOIN document_tags dt ON dt.tagId = t.id
+        WHERE dt.documentId = :docId
+        ORDER BY t.name COLLATE NOCASE ASC
+        """
+    )
+    fun observeTagsForDocument(docId: Long): Flow<List<TagEntity>>
+
+    @Query("SELECT * FROM document_tags")
+    fun observeAllCrossRefs(): Flow<List<DocumentTagCrossRef>>
+
+    @Query("SELECT * FROM document_tags")
+    suspend fun getAllCrossRefs(): List<DocumentTagCrossRef>
 }

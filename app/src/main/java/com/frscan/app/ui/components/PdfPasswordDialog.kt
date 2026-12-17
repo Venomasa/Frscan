@@ -3,8 +3,10 @@ package com.frscan.app.ui.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
@@ -45,6 +47,7 @@ fun PdfPasswordDialog(
 ) {
     var password by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
+    var showError by remember(wrongPassword) { mutableStateOf(wrongPassword) }
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
 
@@ -57,7 +60,10 @@ fun PdfPasswordDialog(
         icon = { Icon(Icons.Default.Lock, contentDescription = null) },
         title = { Text(stringResource(R.string.pdf_password_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = stringResource(R.string.pdf_import_password),
                     style = MaterialTheme.typography.bodyMedium,
@@ -65,11 +71,14 @@ fun PdfPasswordDialog(
                 )
                 OutlinedTextField(
                     value = password,
-                    onValueChange = { password = it },
+                    onValueChange = {
+                        password = it
+                        if (showError) showError = false
+                    },
                     label = { Text(stringResource(R.string.pdf_password_label)) },
                     singleLine = true,
-                    isError = wrongPassword,
-                    supportingText = if (wrongPassword) {
+                    isError = showError,
+                    supportingText = if (showError) {
                         { Text(stringResource(R.string.pdf_password_wrong)) }
                     } else {
                         null

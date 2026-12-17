@@ -1,6 +1,8 @@
 package com.frscan.app.ui.screens
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -10,15 +12,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.material.icons.filled.DriveFileRenameOutline
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SuggestionChip
-import com.frscan.app.engine.DocumentNamer
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -37,29 +34,36 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.HideImage
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.HideImage
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,20 +73,23 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,15 +97,21 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.frscan.app.BuildConfig
+import com.frscan.app.LocalAppLocked
 import com.frscan.app.R
 import com.frscan.app.data.prefs.AppLanguage
 import com.frscan.app.data.prefs.ImportCleanMode
@@ -108,17 +121,28 @@ import com.frscan.app.data.prefs.ScannerMode
 import com.frscan.app.data.prefs.ThemeMode
 import com.frscan.app.engine.AppUpdateInfo
 import com.frscan.app.engine.BiometricLockHelper
+import com.frscan.app.engine.DocumentNamer
 import com.frscan.app.engine.PdfExportEngine
 import com.frscan.app.engine.UpdateCheckOutcome
 import com.frscan.app.engine.UpdateChecker
+import com.frscan.app.ui.viewmodel.SettingsEvent
 import com.frscan.app.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 /** Which choice dialog is open (one at a time). */
-private enum class SettingsDialog { LANGUAGE, THEME, SCANNER_MODE, IMPORT_MODE, PAGE_SIZE, LICENSES, REMOVE_ORIGINALS, NAME_TEMPLATE, SAVE_FOLDER, AUTO_BACKUP }
+private enum class SettingsDialog {
+    LANGUAGE, THEME, SCANNER_MODE, IMPORT_MODE, PAGE_SIZE, LICENSES,
+    REMOVE_ORIGINALS, NAME_TEMPLATE, SAVE_FOLDER, AUTO_BACKUP, BACKUP_ENCRYPT
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -130,41 +154,67 @@ fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val isAppLocked = LocalAppLocked.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val prefs by viewModel.prefs.collectAsState()
-    val storageStats by viewModel.storageStats.collectAsState()
+    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+    val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
+    val saveFolderReachable by viewModel.saveFolderReachable.collectAsStateWithLifecycle()
     var checkingUpdate by remember { mutableStateOf(false) }
-    var openDialog by remember { mutableStateOf<SettingsDialog?>(null) }
-    val trashCount by viewModel.trashCount.collectAsState()
-    val backupProgress by viewModel.backupProgress.collectAsState()
+    var openDialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
+    val trashCount by viewModel.trashCount.collectAsStateWithLifecycle()
+    val backupProgress by viewModel.backupProgress.collectAsStateWithLifecycle()
 
-    fun showMessage(message: com.frscan.app.ui.viewmodel.UiMessage) {
-        scope.launch { snackbarHostState.showSnackbar(message.resolve(context)) }
+    // Days of automatic backup to switch on once a folder has been picked for it
+    var pendingAutoBackupDays by rememberSaveable { mutableStateOf<Int?>(null) }
+    // Optional password entered before picking the backup output file (kept in memory only)
+    var pendingBackupPassword by remember { mutableStateOf<String?>(null) }
+    // Encrypted restore prompt state (uri to wrongPassword)
+    var restorePasswordPrompt by remember { mutableStateOf<Pair<Uri, Boolean>?>(null) }
+
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refreshStorage()
+        onPauseOrDispose { }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is SettingsEvent.Message -> snackbarHostState.showSnackbar(event.message.resolve(context))
+                is SettingsEvent.BackupPasswordRequired -> {
+                    restorePasswordPrompt = event.uri to event.wrongPassword
+                }
+                is SettingsEvent.SaveFolderAdopted -> {
+                    val days = pendingAutoBackupDays
+                    pendingAutoBackupDays = null
+                    if (!event.success) {
+                        snackbarHostState.showSnackbar(context.getString(R.string.save_folder_unavailable))
+                    } else if (days != null) {
+                        viewModel.setAutoBackupDays(days)
+                    }
+                }
+            }
+        }
     }
 
     val backupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
-    ) { uri -> if (uri != null) viewModel.backup(uri, ::showMessage) }
+    ) { uri ->
+        val pwd = pendingBackupPassword
+        pendingBackupPassword = null
+        if (uri != null) viewModel.backup(uri, pwd)
+    }
     val restoreLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri -> if (uri != null) viewModel.restore(uri, ::showMessage) }
-    // Days of automatic backup to switch on once a folder has been picked for it
-    var pendingAutoBackupDays by remember { mutableStateOf<Int?>(null) }
+    ) { uri -> if (uri != null) viewModel.restore(uri) }
     val folderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
-        val days = pendingAutoBackupDays
-        pendingAutoBackupDays = null
         if (uri != null) {
-            viewModel.chooseSaveFolder(uri) { ok ->
-                if (!ok) {
-                    scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.save_folder_unavailable)) }
-                } else if (days != null) {
-                    viewModel.setAutoBackupDays(days)
-                }
-            }
+            viewModel.chooseSaveFolder(uri)
+        } else {
+            pendingAutoBackupDays = null
         }
     }
     fun pickFolder(thenAutoBackupDays: Int? = null) {
@@ -179,21 +229,33 @@ fun SettingsScreen(
         if (target == prefs.language) return
         LocaleHelper.saveLanguageSync(context, target)
         viewModel.setLanguage(target)
-        (context as? Activity)?.recreate()
+        context.findActivity()?.recreate()
     }
 
     fun openExternalUrl(url: String) {
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.no_app_available)) }
         }
     }
 
     fun toggleBiometricLock(desired: Boolean) {
+        val fragActivity = context.findActivity() as? FragmentActivity
         if (!desired) {
-            viewModel.setBiometricLockEnabled(false)
+            if (fragActivity != null && BiometricLockHelper.canAuthenticate(context)) {
+                BiometricLockHelper.authenticate(
+                    activity = fragActivity,
+                    title = context.getString(R.string.biometric_disable_title),
+                    subtitle = context.getString(R.string.biometric_disable_subtitle),
+                    onSuccess = { viewModel.setBiometricLockEnabled(false) },
+                    onError = { /* Require verification to turn off lock */ }
+                )
+            } else {
+                viewModel.setBiometricLockEnabled(false)
+            }
             return
         }
-        val fragActivity = context as? FragmentActivity
         if (fragActivity == null || !BiometricLockHelper.canAuthenticate(context)) {
             scope.launch {
                 snackbarHostState.showSnackbar(context.getString(R.string.biometric_unavailable))
@@ -220,7 +282,7 @@ fun SettingsScreen(
             checkingUpdate = false
             when (outcome) {
                 is UpdateCheckOutcome.Available -> onUpdateAvailable(outcome.info)
-                UpdateCheckOutcome.UpToDate -> snackbarHostState.showSnackbar(
+                is UpdateCheckOutcome.UpToDate -> snackbarHostState.showSnackbar(
                     context.getString(R.string.up_to_date, BuildConfig.VERSION_NAME)
                 )
                 is UpdateCheckOutcome.Failed -> snackbarHostState.showSnackbar(
@@ -382,10 +444,7 @@ fun SettingsScreen(
                     icon = Icons.Default.Backup,
                     title = stringResource(R.string.backup_now),
                     subtitle = stringResource(R.string.backup_now_desc),
-                    onClick = {
-                        val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                        runCatching { backupLauncher.launch("Frscan-backup-$stamp.zip") }
-                    }
+                    onClick = { openDialog = SettingsDialog.BACKUP_ENCRYPT }
                 )
                 RowDivider()
                 SettingsRow(
@@ -424,6 +483,12 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Default.Folder,
                     title = stringResource(R.string.storage_documents_label),
+                    subtitle = if (storageStats.pdfSourcesBytes > 0L) {
+                        stringResource(
+                            R.string.storage_pdf_sources_row,
+                            PdfExportEngine.formatBytes(storageStats.pdfSourcesBytes)
+                        )
+                    } else null,
                     value = PdfExportEngine.formatBytes(storageStats.documentsBytes)
                 )
                 RowDivider()
@@ -457,13 +522,7 @@ fun SettingsScreen(
                         R.string.storage_cache_value,
                         PdfExportEngine.formatBytes(storageStats.cacheBytes)
                     ),
-                    onClick = {
-                        viewModel.clearTempCache {
-                            scope.launch {
-                                snackbarHostState.showSnackbar(context.getString(R.string.cache_cleared))
-                            }
-                        }
-                    }
+                    onClick = { viewModel.clearTempCache() }
                 )
             }
 
@@ -535,6 +594,7 @@ fun SettingsScreen(
         }
     }
 
+    if (!isAppLocked) {
     when (openDialog) {
         SettingsDialog.LANGUAGE -> ChoiceDialog(
             title = stringResource(R.string.language_label),
@@ -596,7 +656,7 @@ fun SettingsScreen(
             text = {
                 Text(
                     stringResource(
-                        if (viewModel.saveFolderReachable()) R.string.save_folder_current else R.string.save_folder_lost,
+                        if (saveFolderReachable) R.string.save_folder_current else R.string.save_folder_lost,
                         prefs.saveFolderName
                     )
                 )
@@ -620,11 +680,11 @@ fun SettingsScreen(
             folderName = prefs.saveFolderName.takeIf { prefs.saveFolderUri.isNotEmpty() },
             onSelect = { days ->
                 openDialog = null
-                if (days > 0 && !viewModel.saveFolderReachable()) pickFolder(days) else viewModel.setAutoBackupDays(days)
+                if (days > 0 && !saveFolderReachable) pickFolder(days) else viewModel.setAutoBackupDays(days)
             },
             onBackupNow = {
                 openDialog = null
-                if (viewModel.saveFolderReachable()) viewModel.backupToFolderNow(::showMessage) else pickFolder()
+                if (saveFolderReachable) viewModel.backupToFolderNow() else pickFolder()
             },
             onDismiss = { openDialog = null }
         )
@@ -641,22 +701,45 @@ fun SettingsScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    openDialog = null
-                    viewModel.removeKeptOriginals { removed ->
-                        scope.launch {
-                            snackbarHostState.showSnackbar(
-                                context.resources.getQuantityString(R.plurals.kept_originals_removed, removed, removed)
-                            )
-                        }
-                    }
-                }) { Text(stringResource(R.string.remove_kept_originals_confirm)) }
+                Button(
+                    onClick = {
+                        openDialog = null
+                        viewModel.removeKeptOriginals()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text(stringResource(R.string.remove_kept_originals_confirm)) }
             },
             dismissButton = {
                 TextButton(onClick = { openDialog = null }) { Text(stringResource(R.string.cancel)) }
             }
         )
+        SettingsDialog.BACKUP_ENCRYPT -> BackupEncryptDialog(
+            onConfirm = { pwd ->
+                openDialog = null
+                pendingBackupPassword = pwd
+                val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                runCatching { backupLauncher.launch("Frscan-backup-$stamp.zip") }.onFailure {
+                    pendingBackupPassword = null
+                    scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.no_file_picker)) }
+                }
+            },
+            onDismiss = { openDialog = null }
+        )
         null -> Unit
+    }
+
+    restorePasswordPrompt?.let { (uri, wrongPassword) ->
+        RestorePasswordDialog(
+            wrongPassword = wrongPassword,
+            onSubmit = { pwd ->
+                restorePasswordPrompt = null
+                viewModel.restore(uri, pwd)
+            },
+            onDismiss = { restorePasswordPrompt = null }
+        )
     }
 
     backupProgress?.let { progress ->
@@ -687,8 +770,13 @@ fun SettingsScreen(
                     }
                 }
             },
-            confirmButton = {}
+            confirmButton = {
+                TextButton(onClick = { viewModel.cancelBackup() }) {
+                    Text(stringResource(R.string.export_cancel))
+                }
+            }
         )
+    }
     }
 }
 
@@ -1042,6 +1130,135 @@ private fun <T> ChoiceDialog(
             }
         },
         confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        }
+    )
+}
+
+@Composable
+private fun BackupEncryptDialog(
+    onConfirm: (String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    val mismatch = password.isNotEmpty() && password != confirm
+    val canProceed = password.isEmpty() || !mismatch
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+        title = { Text(stringResource(R.string.backup_encrypt_title)) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.backup_encrypt_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.backup_password_optional)) },
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(
+                                if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (password.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = confirm,
+                        onValueChange = { confirm = it },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.backup_confirm_password)) },
+                        isError = mismatch,
+                        supportingText = if (mismatch) {
+                            { Text(stringResource(R.string.backup_passwords_mismatch)) }
+                        } else null,
+                        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(password.takeIf { it.isNotEmpty() }) },
+                enabled = canProceed
+            ) { Text(stringResource(R.string.backup_continue)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        }
+    )
+}
+
+@Composable
+private fun RestorePasswordDialog(
+    wrongPassword: Boolean,
+    onSubmit: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    var showError by remember(wrongPassword) { mutableStateOf(wrongPassword) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+        title = { Text(stringResource(R.string.backup_password_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.backup_password_message),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = {
+                        password = it
+                        if (showError) showError = false
+                    },
+                    singleLine = true,
+                    isError = showError,
+                    supportingText = if (showError) {
+                        { Text(stringResource(R.string.backup_password_wrong)) }
+                    } else null,
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(
+                                if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmit(password) },
+                enabled = password.isNotEmpty()
+            ) { Text(stringResource(R.string.restore_backup)) }
+        },
+        dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         }
     )

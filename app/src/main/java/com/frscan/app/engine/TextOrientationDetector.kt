@@ -162,7 +162,8 @@ object TextOrientationDetector {
                 val top = cur[y0 * gw + x0] * (1f - wx) + cur[y0 * gw + x1] * wx
                 val bot = cur[y1 * gw + x0] * (1f - wx) + cur[y1 * gw + x1] * wx
                 val bg = max(1f, top * (1f - wy) + bot * wy)
-                ink[row + x] = luminance[row + x] / bg < INK_RATIO
+                val lum = luminance[row + x]
+                ink[row + x] = bg >= 32f && (bg - lum) >= 18f && lum / bg < INK_RATIO
             }
         }
     }
@@ -362,10 +363,10 @@ object TextOrientationDetector {
         val tilt = sheet?.takeIf { region != null }?.let { AutoDocumentDetector.tiltDegrees(it, width, height) } ?: 0f
         val axis = textAxis(ink, w, h, null, tilt)
         val analysis = if (axis == TextAxis.VERTICAL) {
-            // Turned 90 degrees clockwise the image is h wide and w tall
-            analyzeLuminance(rotateLuminance90(lum, w, h), h, w)
+            // Turned 90 degrees clockwise the image is h wide and w tall; reuse ink without re-binarizing
+            analyze(rotateInk90(ink, w, h), h, w, initialSkewDegrees = tilt)
         } else {
-            analyze(ink, w, h)
+            analyze(ink, w, h, initialSkewDegrees = tilt)
         }
         return PageLayout(region, axis, analysis)
     }
@@ -397,11 +398,23 @@ object TextOrientationDetector {
         return out
     }
 
+    /** Rotates a binarized ink mask 90 degrees clockwise; the result is [height] wide. */
+    internal fun rotateInk90(ink: BooleanArray, width: Int, height: Int): BooleanArray {
+        val out = BooleanArray(width * height)
+        for (yr in 0 until width) {
+            val row = yr * height
+            for (xr in 0 until height) {
+                out[row + xr] = ink[(height - 1 - xr) * width + yr]
+            }
+        }
+        return out
+    }
+
     fun analyzeLuminance(luminance: IntArray, width: Int, height: Int): OrientationAnalysis {
         return analyze(binarize(luminance, width, height), width, height)
     }
 
-    fun analyze(ink: BooleanArray, width: Int, height: Int): OrientationAnalysis {
+    fun analyze(ink: BooleanArray, width: Int, height: Int, initialSkewDegrees: Float = 0f): OrientationAnalysis {
         require(width > 0 && height > 0 && ink.size >= width * height) { "Invalid ink mask" }
 
         // Collect ink coordinates once (subsampled for very dense pages)
@@ -429,7 +442,7 @@ object TextOrientationDetector {
             }
         }
 
-        val skew = estimateSkewDegrees(xs, ys, n, width, height)
+        val skew = estimateSkewDegrees(xs, ys, n, width, height, centerDegrees = initialSkewDegrees.coerceIn(-30f, 30f))
         val proj = Projection(skew, width, height)
 
         // Votes from three vertical strips (robust to residual skew and multi-column layouts)
@@ -560,10 +573,19 @@ object TextOrientationDetector {
     }
 
     /** Finds the skew angle maximizing projection-profile energy (coarse 0.5 then fine 0.1 degree). */
-    internal fun estimateSkewDegrees(xs: IntArray, ys: IntArray, n: Int, width: Int, height: Int): Float {
+    internal fun estimateSkewDegrees(
+        xs: IntArray,
+        ys: IntArray,
+        n: Int,
+        width: Int,
+        height: Int,
+        centerDegrees: Float = 0f
+    ): Float {
         if (n == 0) return 0f
-        var bestAngle = 0f
+        var bestAngle = centerDegrees
         var bestEnergy = -1.0
+        val lo = centerDegrees - MAX_SKEW_DEGREES
+        val hi = centerDegrees + MAX_SKEW_DEGREES
         // Energies are computed in parallel, then considered in the original order (same ties)
         fun considerAll(angles: List<Float>) {
             val energies = ParallelWork.map(angles.size) { Projection(angles[it], width, height).energy(xs, ys, n) }
@@ -575,8 +597,8 @@ object TextOrientationDetector {
             }
         }
         val coarse = ArrayList<Float>()
-        var a = -MAX_SKEW_DEGREES
-        while (a <= MAX_SKEW_DEGREES + 1e-3f) {
+        var a = lo
+        while (a <= hi + 1e-3f) {
             coarse += a
             a += 0.5f
         }
@@ -585,7 +607,7 @@ object TextOrientationDetector {
         val fine = ArrayList<Float>()
         var f = center - 0.5f
         while (f <= center + 0.5f + 1e-3f) {
-            if (abs(f) <= MAX_SKEW_DEGREES) fine += (f * 10f).roundToInt() / 10f
+            if (f in lo - 1e-3f..hi + 1e-3f) fine += (f * 10f).roundToInt() / 10f
             f += 0.1f
         }
         considerAll(fine)

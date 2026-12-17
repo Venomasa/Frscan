@@ -3,6 +3,7 @@ package com.frscan.app.data.db
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import androidx.room.Fts4
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -24,7 +25,12 @@ data class FolderEntity(
             onDelete = ForeignKey.SET_NULL
         )
     ],
-    indices = [Index("folderId"), Index("updatedAt")]
+    indices = [
+        Index("folderId"),
+        Index("updatedAt"),
+        Index(value = ["deletedAt", "isPinned", "updatedAt"]),
+        Index(value = ["deletedAt", "folderId", "isPinned", "updatedAt"])
+    ]
 )
 data class DocumentEntity(
     @PrimaryKey(autoGenerate = true)
@@ -84,4 +90,75 @@ data class DocumentWithMeta(
     val coverUpdatedAt: Long,
     val isPinned: Boolean = false,
     val deletedAt: Long? = null
+)
+
+/** Persistent OCR text index per page so full-text search works offline across all scanned docs. */
+@Entity(
+    tableName = "page_ocr",
+    foreignKeys = [
+        ForeignKey(
+            entity = PageEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["pageId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("documentId")]
+)
+data class PageOcrEntity(
+    @PrimaryKey
+    val pageId: Long,
+    val documentId: Long,
+    val pageUpdatedAt: Long,
+    val rawText: String,
+    val normalizedText: String
+)
+
+/** SQLite FTS4 virtual index synchronized automatically with [PageOcrEntity]. */
+@Fts4(contentEntity = PageOcrEntity::class)
+@Entity(tableName = "page_ocr_fts")
+data class PageOcrFtsEntity(
+    val rawText: String,
+    val normalizedText: String
+)
+
+@Entity(
+    tableName = "tags",
+    indices = [Index(value = ["name"], unique = true)]
+)
+data class TagEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val name: String,
+    val colorArgb: Int,
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "document_tags",
+    primaryKeys = ["documentId", "tagId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = DocumentEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["documentId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = TagEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["tagId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("tagId")]
+)
+data class DocumentTagCrossRef(
+    val documentId: Long,
+    val tagId: Long
+)
+
+data class OcrSearchHit(
+    val documentId: Long,
+    val pageIndex: Int
 )

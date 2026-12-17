@@ -33,6 +33,13 @@ object BiometricLockHelper {
         return checkAvailability(context) == BiometricAvailability.READY
     }
 
+    fun isUserCancelledError(errorCode: Int): Boolean = when (errorCode) {
+        BiometricPrompt.ERROR_USER_CANCELED,
+        BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+        BiometricPrompt.ERROR_CANCELED -> true
+        else -> false
+    }
+
     fun authenticate(
         activity: FragmentActivity,
         title: String,
@@ -52,7 +59,7 @@ object BiometricLockHelper {
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     super.onAuthenticationError(errorCode, errString)
-                    onError(errString.toString())
+                    onError(if (isUserCancelledError(errorCode)) "" else errString.toString())
                 }
             }
         )

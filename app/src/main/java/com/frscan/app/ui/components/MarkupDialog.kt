@@ -7,6 +7,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -29,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Check
@@ -55,6 +60,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,13 +71,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -121,15 +131,20 @@ fun MarkupDialog(
     val scope = rememberCoroutineScope()
 
     var tool by remember { mutableStateOf(initialTool) }
-    var inkColor by remember { mutableStateOf(0) }
-    var highlightColor by remember { mutableStateOf(0) }
+    var inkColor by remember { mutableIntStateOf(0) }
+    var highlightColor by remember { mutableIntStateOf(0) }
     val sliderByTool = remember { mutableStateMapOf<MarkupTool, Float>() }
     val markups = remember { mutableStateListOf<Markup>() }
+    val redoStack = remember { mutableStateListOf<Markup>() }
     val draftPoints = remember { mutableStateListOf<NPoint>() }
     var draftArrow by remember { mutableStateOf<Pair<NPoint, NPoint>?>(null) }
     var activeSignature by remember { mutableStateOf<Int?>(null) }
     var textAt by remember { mutableStateOf<NPoint?>(null) }
     var showPad by remember { mutableStateOf(false) }
+
+    // 2-finger pinch-to-zoom state for precision markup on dense pages
+    var canvasZoom by remember { mutableFloatStateOf(1f) }
+    var canvasPan by remember { mutableStateOf(Offset.Zero) }
 
     val signaturePath = remember { storage.signatureFile.absolutePath }
     var signatureBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -144,14 +159,21 @@ fun MarkupDialog(
     val slider = sliderByTool[tool] ?: 0.35f
     val currentColor = if (tool == MarkupTool.HIGHLIGHT) HighlightColors[highlightColor] else InkColors[inkColor]
 
+    fun commitMarkup(item: Markup) {
+        redoStack.clear()
+        markups += item
+    }
+
     fun placeSignature(at: NPoint) {
         val bmp = signatureBitmap ?: run { showPad = true; return }
-        markups += Markup.Signature(
-            center = at,
-            widthFraction = sizeFor(MarkupTool.SIGNATURE, sliderByTool[MarkupTool.SIGNATURE] ?: 0.35f),
-            aspect = bmp.height.toFloat() / bmp.width.coerceAtLeast(1),
-            path = signaturePath,
-            argb = InkColors[inkColor]
+        commitMarkup(
+            Markup.Signature(
+                center = at,
+                widthFraction = sizeFor(MarkupTool.SIGNATURE, sliderByTool[MarkupTool.SIGNATURE] ?: 0.35f),
+                aspect = bmp.height.toFloat() / bmp.width.coerceAtLeast(1),
+                path = signaturePath,
+                argb = InkColors[inkColor]
+            )
         )
         activeSignature = markups.lastIndex
     }
@@ -160,7 +182,11 @@ fun MarkupDialog(
         tool = next
         if (next == MarkupTool.SIGNATURE && signatureLoaded) {
             if (signatureBitmap == null) showPad = true
-            else if (activeSignature == null) placeSignature(NPoint(0.5f, 0.8f))
+            else if (activeSignature == null) {
+                val existingIdx = markups.indexOfLast { it is Markup.Signature }
+                if (existingIdx >= 0) activeSignature = existingIdx
+                else placeSignature(NPoint(0.5f, 0.8f))
+            }
         }
     }
 
@@ -192,8 +218,12 @@ fun MarkupDialog(
                         IconButton(
                             enabled = markups.isNotEmpty(),
                             onClick = {
-                                if (markups.isNotEmpty()) markups.removeAt(markups.lastIndex)
-                                if ((activeSignature ?: -1) >= markups.size) activeSignature = null
+                                if (markups.isNotEmpty()) {
+                                    redoStack += markups.removeAt(markups.lastIndex)
+                                }
+                                if ((activeSignature ?: -1) >= markups.size) {
+                                    activeSignature = markups.indexOfLast { it is Markup.Signature }.takeIf { it >= 0 }
+                                }
                             }
                         ) {
                             Icon(
@@ -203,9 +233,26 @@ fun MarkupDialog(
                             )
                         }
                         IconButton(
+                            enabled = redoStack.isNotEmpty(),
+                            onClick = {
+                                if (redoStack.isNotEmpty()) {
+                                    val restored = redoStack.removeAt(redoStack.lastIndex)
+                                    markups += restored
+                                    if (restored is Markup.Signature) activeSignature = markups.lastIndex
+                                }
+                            }
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Redo,
+                                contentDescription = stringResource(R.string.redo),
+                                tint = if (redoStack.isNotEmpty()) Color.White else Color(0xFF475569)
+                            )
+                        }
+                        IconButton(
                             enabled = markups.isNotEmpty(),
                             onClick = {
                                 markups.clear()
+                                redoStack.clear()
                                 activeSignature = null
                             }
                         ) {
@@ -298,133 +345,226 @@ fun MarkupDialog(
                     color = Color(0xFFCBD5E1),
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .padding(horizontal = 16.dp, vertical = 2.dp)
                 )
                 if (tool == MarkupTool.SIGNATURE && signatureBitmap != null) {
-                    TextButton(
-                        onClick = { showPad = true },
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    ) { Text(stringResource(R.string.signature_redraw), color = Accent) }
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextButton(onClick = { showPad = true }) {
+                            Text(stringResource(R.string.signature_redraw), color = Accent)
+                        }
+                        TextButton(onClick = { placeSignature(NPoint(0.5f, 0.5f)) }) {
+                            Text(stringResource(R.string.markup_add_signature), color = Color.White)
+                        }
+                    }
                 }
 
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(16.dp)
+                        .clipToBounds(),
                     contentAlignment = Alignment.Center
                 ) {
                     if (previewState.isLoading) {
                         CircularProgressIndicator(color = Accent)
                     } else if (previewBitmap != null && !previewBitmap.isRecycled) {
                         val density = LocalDensity.current
-                        val boxW = with(density) { maxWidth.toPx() }
-                        val boxH = with(density) { maxHeight.toPx() }
-                        val scale = min(boxW / previewBitmap.width, boxH / previewBitmap.height)
-                        val dispW = previewBitmap.width * scale
-                        val dispH = previewBitmap.height * scale
+                        val boxW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                        val boxH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                        val scale = min(boxW / previewBitmap.width.coerceAtLeast(1), boxH / previewBitmap.height.coerceAtLeast(1))
+                        val dispW = (previewBitmap.width * scale).coerceAtLeast(1f)
+                        val dispH = (previewBitmap.height * scale).coerceAtLeast(1f)
                         val image = remember(previewBitmap) { previewBitmap.asImageBitmap() }
                         val sigBmp = signatureBitmap
 
-                        Canvas(
+                        Box(
                             modifier = Modifier
-                                .size(with(density) { dispW.toDp() }, with(density) { dispH.toDp() })
-                                .pointerInput(tool, dispW, dispH, signatureBitmap, inkColor, highlightColor, slider) {
-                                    detectTapGestures { pos ->
-                                        val p = NPoint((pos.x / dispW).coerceIn(0f, 1f), (pos.y / dispH).coerceIn(0f, 1f))
-                                        when (tool) {
-                                            MarkupTool.PEN, MarkupTool.HIGHLIGHT -> markups += Markup.Ink(
-                                                listOf(p), currentColor, sizeFor(tool, slider), tool == MarkupTool.HIGHLIGHT
-                                            )
-                                            MarkupTool.TEXT -> textAt = p
-                                            MarkupTool.SIGNATURE -> placeSignature(p)
-                                            MarkupTool.ARROW -> Unit
-                                        }
+                                .fillMaxSize()
+                                .pointerInput(dispW, dispH) {
+                                    // Two-finger pinch-to-zoom & pan (never intercepts single-finger drawing)
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        do {
+                                            val ev = awaitPointerEvent()
+                                            if (ev.changes.count { it.pressed } >= 2) {
+                                                draftPoints.clear()
+                                                draftArrow = null
+                                                val z = ev.calculateZoom()
+                                                val p = ev.calculatePan()
+                                                val nextZoom = (canvasZoom * z).coerceIn(1f, 4f)
+                                                if (nextZoom <= 1.02f) {
+                                                    canvasZoom = 1f
+                                                    canvasPan = Offset.Zero
+                                                } else {
+                                                    val maxX = (dispW * (nextZoom - 1f) / 2f).coerceAtLeast(0f)
+                                                    val maxY = (dispH * (nextZoom - 1f) / 2f).coerceAtLeast(0f)
+                                                    canvasZoom = nextZoom
+                                                    canvasPan = Offset(
+                                                        (canvasPan.x + p.x).coerceIn(-maxX, maxX),
+                                                        (canvasPan.y + p.y).coerceIn(-maxY, maxY)
+                                                    )
+                                                }
+                                                ev.changes.forEach { it.consume() }
+                                            }
+                                        } while (ev.changes.any { it.pressed })
                                     }
-                                }
-                                .pointerInput(tool, dispW, dispH, inkColor, highlightColor, slider) {
-                                    fun norm(o: Offset) = NPoint((o.x / dispW).coerceIn(0f, 1f), (o.y / dispH).coerceIn(0f, 1f))
-                                    detectDragGestures(
-                                        onDragStart = { start ->
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Canvas(
+                                modifier = Modifier
+                                    .size(with(density) { dispW.toDp() }, with(density) { dispH.toDp() })
+                                    .graphicsLayer {
+                                        scaleX = canvasZoom
+                                        scaleY = canvasZoom
+                                        translationX = canvasPan.x
+                                        translationY = canvasPan.y
+                                    }
+                                    .pointerInput(tool, dispW, dispH, signatureBitmap, inkColor, highlightColor, slider) {
+                                        detectTapGestures { pos ->
+                                            val p = NPoint((pos.x / dispW).coerceIn(0f, 1f), (pos.y / dispH).coerceIn(0f, 1f))
                                             when (tool) {
-                                                MarkupTool.PEN, MarkupTool.HIGHLIGHT -> {
-                                                    draftPoints.clear()
-                                                    draftPoints += norm(start)
-                                                }
-                                                MarkupTool.ARROW -> draftArrow = norm(start) to norm(start)
-                                                else -> Unit
-                                            }
-                                        },
-                                        onDrag = { change, delta ->
-                                            change.consume()
-                                            when (tool) {
-                                                MarkupTool.PEN, MarkupTool.HIGHLIGHT -> draftPoints += norm(change.position)
-                                                MarkupTool.ARROW -> draftArrow = draftArrow?.copy(second = norm(change.position))
+                                                MarkupTool.PEN, MarkupTool.HIGHLIGHT -> commitMarkup(
+                                                    Markup.Ink(listOf(p), currentColor, sizeFor(tool, slider), tool == MarkupTool.HIGHLIGHT)
+                                                )
+                                                MarkupTool.TEXT -> textAt = p
                                                 MarkupTool.SIGNATURE -> {
-                                                    val active = activeSignature
-                                                    val sig = active?.let { markups.getOrNull(it) as? Markup.Signature }
-                                                    if (active != null && sig != null) {
-                                                        markups[active] = sig.copy(
-                                                            center = NPoint(
-                                                                (sig.center.x + delta.x / dispW).coerceIn(0f, 1f),
-                                                                (sig.center.y + delta.y / dispH).coerceIn(0f, 1f)
-                                                            )
-                                                        )
-                                                    }
-                                                }
-                                                MarkupTool.TEXT -> Unit
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            when (tool) {
-                                                MarkupTool.PEN, MarkupTool.HIGHLIGHT -> {
-                                                    if (draftPoints.isNotEmpty()) {
-                                                        markups += Markup.Ink(
-                                                            draftPoints.toList(), currentColor, sizeFor(tool, slider),
-                                                            tool == MarkupTool.HIGHLIGHT
-                                                        )
-                                                    }
-                                                    draftPoints.clear()
-                                                }
-                                                MarkupTool.ARROW -> {
-                                                    draftArrow?.let { (a, b) ->
-                                                        if (MarkupEngine.isUsableArrow(a, b)) {
-                                                            markups += Markup.Arrow(a, b, currentColor, sizeFor(tool, slider))
+                                                    // Tap selects an existing signature under the finger, or moves
+                                                    // the active signature instead of duplicating copies on every tap.
+                                                    val hitIdx = markups.indexOfLast { item ->
+                                                        if (item !is Markup.Signature) false
+                                                        else {
+                                                            val r = MarkupEngine.signatureRect(item, dispW, dispH)
+                                                            pos.x in r[0]..r[2] && pos.y in r[1]..r[3]
                                                         }
                                                     }
-                                                    draftArrow = null
+                                                    if (hitIdx >= 0) {
+                                                        activeSignature = hitIdx
+                                                    } else {
+                                                        val active = activeSignature
+                                                        val cur = active?.let { markups.getOrNull(it) as? Markup.Signature }
+                                                        if (active != null && cur != null) {
+                                                            markups[active] = cur.copy(center = p)
+                                                        } else {
+                                                            placeSignature(p)
+                                                        }
+                                                    }
                                                 }
-                                                else -> Unit
+                                                MarkupTool.ARROW -> Unit
                                             }
-                                        },
-                                        onDragCancel = {
-                                            draftPoints.clear()
-                                            draftArrow = null
                                         }
+                                    }
+                                    .pointerInput(tool, dispW, dispH, inkColor, highlightColor, slider) {
+                                        fun norm(o: Offset) = NPoint((o.x / dispW).coerceIn(0f, 1f), (o.y / dispH).coerceIn(0f, 1f))
+                                        detectDragGestures(
+                                            onDragStart = { start ->
+                                                when (tool) {
+                                                    MarkupTool.PEN, MarkupTool.HIGHLIGHT -> {
+                                                        draftPoints.clear()
+                                                        draftPoints += norm(start)
+                                                    }
+                                                    MarkupTool.ARROW -> draftArrow = norm(start) to norm(start)
+                                                    else -> Unit
+                                                }
+                                            },
+                                            onDrag = { change, delta ->
+                                                change.consume()
+                                                when (tool) {
+                                                    MarkupTool.PEN, MarkupTool.HIGHLIGHT -> draftPoints += norm(change.position)
+                                                    MarkupTool.ARROW -> draftArrow = draftArrow?.copy(second = norm(change.position))
+                                                    MarkupTool.SIGNATURE -> {
+                                                        val active = activeSignature
+                                                        val sig = active?.let { markups.getOrNull(it) as? Markup.Signature }
+                                                        if (active != null && sig != null) {
+                                                            markups[active] = sig.copy(
+                                                                center = NPoint(
+                                                                    (sig.center.x + delta.x / dispW).coerceIn(0f, 1f),
+                                                                    (sig.center.y + delta.y / dispH).coerceIn(0f, 1f)
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                    MarkupTool.TEXT -> Unit
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                when (tool) {
+                                                    MarkupTool.PEN, MarkupTool.HIGHLIGHT -> {
+                                                        if (draftPoints.isNotEmpty()) {
+                                                            commitMarkup(
+                                                                Markup.Ink(
+                                                                    draftPoints.toList(), currentColor, sizeFor(tool, slider),
+                                                                    tool == MarkupTool.HIGHLIGHT
+                                                                )
+                                                            )
+                                                        }
+                                                        draftPoints.clear()
+                                                    }
+                                                    MarkupTool.ARROW -> {
+                                                        draftArrow?.let { (a, b) ->
+                                                            if (MarkupEngine.isUsableArrow(a, b)) {
+                                                                commitMarkup(Markup.Arrow(a, b, currentColor, sizeFor(tool, slider)))
+                                                            }
+                                                        }
+                                                        draftArrow = null
+                                                    }
+                                                    else -> Unit
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                draftPoints.clear()
+                                                draftArrow = null
+                                            }
+                                        )
+                                    }
+                            ) {
+                                drawImage(image, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()))
+                                val drafts = buildList {
+                                    addAll(markups)
+                                    if (draftPoints.isNotEmpty()) {
+                                        add(Markup.Ink(draftPoints.toList(), currentColor, sizeFor(tool, slider), tool == MarkupTool.HIGHLIGHT))
+                                    }
+                                    draftArrow?.let { (a, b) -> add(Markup.Arrow(a, b, currentColor, sizeFor(tool, slider))) }
+                                }
+                                drawIntoCanvas { c ->
+                                    MarkupEngine.draw(c.nativeCanvas, size.width, size.height, drafts) { sigBmp }
+                                }
+                                val active = activeSignature
+                                val sig = active?.let { markups.getOrNull(it) as? Markup.Signature }
+                                if (tool == MarkupTool.SIGNATURE && sig != null) {
+                                    val r = MarkupEngine.signatureRect(sig, size.width, size.height)
+                                    drawRect(
+                                        color = Accent,
+                                        topLeft = Offset(r[0], r[1]),
+                                        size = Size(r[2] - r[0], r[3] - r[1]),
+                                        style = Stroke(width = 1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f)))
                                     )
                                 }
-                        ) {
-                            drawImage(image, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()))
-                            val drafts = buildList {
-                                addAll(markups)
-                                if (draftPoints.isNotEmpty()) {
-                                    add(Markup.Ink(draftPoints.toList(), currentColor, sizeFor(tool, slider), tool == MarkupTool.HIGHLIGHT))
+                            }
+
+                            if (canvasZoom > 1.05f) {
+                                Surface(
+                                    onClick = {
+                                        canvasZoom = 1f
+                                        canvasPan = Offset.Zero
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0xCC1E293B),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${(canvasZoom * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
                                 }
-                                draftArrow?.let { (a, b) -> add(Markup.Arrow(a, b, currentColor, sizeFor(tool, slider))) }
-                            }
-                            drawIntoCanvas { c ->
-                                MarkupEngine.draw(c.nativeCanvas, size.width, size.height, drafts) { sigBmp }
-                            }
-                            val active = activeSignature
-                            val sig = active?.let { markups.getOrNull(it) as? Markup.Signature }
-                            if (tool == MarkupTool.SIGNATURE && sig != null) {
-                                val r = MarkupEngine.signatureRect(sig, size.width, size.height)
-                                drawRect(
-                                    color = Accent,
-                                    topLeft = Offset(r[0], r[1]),
-                                    size = Size(r[2] - r[0], r[3] - r[1]),
-                                    style = Stroke(width = 1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f)))
-                                )
                             }
                         }
                     }
@@ -470,7 +610,9 @@ fun MarkupDialog(
                 TextButton(
                     enabled = text.isNotBlank(),
                     onClick = {
-                        markups += Markup.Note(at, text.trimEnd(), InkColors[inkColor], sizeFor(MarkupTool.TEXT, sliderByTool[MarkupTool.TEXT] ?: 0.35f))
+                        commitMarkup(
+                            Markup.Note(at, text.trimEnd(), InkColors[inkColor], sizeFor(MarkupTool.TEXT, sliderByTool[MarkupTool.TEXT] ?: 0.35f))
+                        )
                         textAt = null
                     }
                 ) { Text(stringResource(R.string.add_action)) }
@@ -525,7 +667,7 @@ private fun ToolChip(
     )
 }
 
-/** Signature pad: the strokes are saved as a transparent, cropped PNG with black ink. */
+/** Signature pad: strokes (including single-tap dots) are rendered off the main thread into a cropped PNG. */
 @Composable
 private fun SignaturePadDialog(
     onDismiss: () -> Unit,
@@ -534,9 +676,11 @@ private fun SignaturePadDialog(
     val strokes = remember { mutableStateListOf<List<NPoint>>() }
     val current = remember { mutableStateListOf<NPoint>() }
     var padSize by remember { mutableStateOf(IntSize.Zero) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(stringResource(R.string.signature_pad_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -555,8 +699,16 @@ private fun SignaturePadDialog(
                         .pointerInput(Unit) {
                             padSize = size
                             fun norm(o: Offset) = NPoint(
-                                (o.x / size.width).coerceIn(0f, 1f),
-                                (o.y / size.height).coerceIn(0f, 1f)
+                                (o.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
+                                (o.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            )
+                            detectTapGestures { pos -> strokes += listOf(norm(pos)) }
+                        }
+                        .pointerInput(Unit) {
+                            padSize = size
+                            fun norm(o: Offset) = NPoint(
+                                (o.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
+                                (o.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                             )
                             detectDragGestures(
                                 onDragStart = {
@@ -578,14 +730,22 @@ private fun SignaturePadDialog(
                     val all = strokes + listOf(current.toList())
                     val strokeWidth = 3.dp.toPx()
                     for (s in all) {
-                        for (i in 1 until s.size) {
-                            drawLine(
+                        if (s.size == 1) {
+                            drawCircle(
                                 color = Color(0xFF111827),
-                                start = Offset(s[i - 1].x * size.width, s[i - 1].y * size.height),
-                                end = Offset(s[i].x * size.width, s[i].y * size.height),
-                                strokeWidth = strokeWidth,
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                radius = strokeWidth / 2f,
+                                center = Offset(s[0].x * size.width, s[0].y * size.height)
                             )
+                        } else {
+                            for (i in 1 until s.size) {
+                                drawLine(
+                                    color = Color(0xFF111827),
+                                    start = Offset(s[i - 1].x * size.width, s[i - 1].y * size.height),
+                                    end = Offset(s[i].x * size.width, s[i].y * size.height),
+                                    strokeWidth = strokeWidth,
+                                    cap = StrokeCap.Round
+                                )
+                            }
                         }
                     }
                     // Signing line
@@ -596,26 +756,31 @@ private fun SignaturePadDialog(
                         strokeWidth = 1.dp.toPx()
                     )
                 }
-                TextButton(enabled = strokes.isNotEmpty(), onClick = { strokes.clear() }) {
+                TextButton(enabled = strokes.isNotEmpty() && !saving, onClick = { strokes.clear() }) {
                     Text(stringResource(R.string.clear_all))
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = strokes.isNotEmpty(),
+                enabled = strokes.isNotEmpty() && !saving,
                 onClick = {
-                    val bmp = MarkupEngine.renderSignature(
-                        strokes.toList(),
-                        padSize.width.toFloat().coerceAtLeast(1f),
-                        padSize.height.toFloat().coerceAtLeast(1f)
-                    )
-                    if (bmp != null) onSave(bmp) else onDismiss()
+                    saving = true
+                    val snapshot = strokes.toList()
+                    val w = padSize.width.toFloat().coerceAtLeast(1f)
+                    val h = padSize.height.toFloat().coerceAtLeast(1f)
+                    scope.launch {
+                        val bmp = withContext(Dispatchers.Default) {
+                            runCatching { MarkupEngine.renderSignature(snapshot, w, h) }.getOrNull()
+                        }
+                        saving = false
+                        if (bmp != null) onSave(bmp) else onDismiss()
+                    }
                 }
             ) { Text(stringResource(R.string.save)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            TextButton(enabled = !saving, onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         }
     )
 }

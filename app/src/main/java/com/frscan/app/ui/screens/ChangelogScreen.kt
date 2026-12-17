@@ -37,12 +37,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
 import com.frscan.app.BuildConfig
 import com.frscan.app.R
 import com.frscan.app.engine.ReleaseHistory
@@ -55,7 +58,8 @@ fun ChangelogScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val config = LocalConfiguration.current
+    val isArabic = ConfigurationCompat.getLocales(config)[0]?.language == "ar"
 
     Scaffold(
         topBar = {
@@ -88,11 +92,17 @@ fun ChangelogScreen(
             )
         }
     ) { innerPadding ->
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
+                .padding(top = innerPadding.calculateTopPadding()),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = 16.dp + navBottom
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(ReleaseHistory.entries, key = { it.version }) { entry ->

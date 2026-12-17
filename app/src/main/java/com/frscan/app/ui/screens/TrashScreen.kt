@@ -37,9 +37,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,8 +56,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.frscan.app.LocalAppLocked
 import com.frscan.app.R
 import com.frscan.app.data.db.DocumentWithMeta
 import com.frscan.app.data.repository.DocumentRepository
@@ -69,7 +73,8 @@ fun TrashScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val docs by viewModel.documents.collectAsState()
+    val isAppLocked = LocalAppLocked.current
+    val docs by viewModel.documents.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var confirmEmpty by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<DocumentWithMeta?>(null) }
@@ -124,11 +129,17 @@ fun TrashScreen(
                 )
             }
         } else {
+            val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
-                contentPadding = PaddingValues(16.dp),
+                    .padding(top = innerPadding.calculateTopPadding()),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 16.dp,
+                    bottom = 16.dp + navBottom
+                ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
@@ -149,7 +160,7 @@ fun TrashScreen(
         }
     }
 
-    if (confirmEmpty) {
+    if (confirmEmpty && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             title = { Text(stringResource(R.string.trash_empty_confirm_title)) },
@@ -160,7 +171,10 @@ fun TrashScreen(
                         confirmEmpty = false
                         viewModel.emptyTrash()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
                 ) { Text(stringResource(R.string.trash_empty_action)) }
             },
             dismissButton = {
@@ -169,24 +183,29 @@ fun TrashScreen(
         )
     }
 
-    deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text(stringResource(R.string.trash_delete_forever_title)) },
-            text = { Text(stringResource(R.string.trash_delete_forever_message, target.title)) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        deleteTarget = null
-                        viewModel.deleteForever(target.id)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text(stringResource(R.string.trash_delete_forever)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text(stringResource(R.string.cancel)) }
-            }
-        )
+    if (!isAppLocked) {
+        deleteTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deleteTarget = null },
+                title = { Text(stringResource(R.string.trash_delete_forever_title)) },
+                text = { Text(stringResource(R.string.trash_delete_forever_message, target.title)) },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            deleteTarget = null
+                            viewModel.deleteForever(target.id)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    ) { Text(stringResource(R.string.trash_delete_forever)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteTarget = null }) { Text(stringResource(R.string.cancel)) }
+                }
+            )
+        }
     }
 }
 
@@ -239,8 +258,10 @@ private fun TrashCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val pagesLabel = pluralStringResource(R.plurals.pages_count, doc.pageCount, doc.pageCount)
+                val daysLabel = pluralStringResource(R.plurals.trash_days_left, daysLeft, daysLeft)
                 Text(
-                    text = pluralStringResource(R.plurals.trash_days_left, daysLeft, daysLeft),
+                    text = "$pagesLabel · $daysLabel",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

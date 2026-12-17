@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
@@ -66,17 +68,32 @@ fun FlattenDialog(
 ) {
     val preview = rememberDecodedPreviewBitmap(imagePath, rotationDegrees)
     val previewBitmap = preview.bitmap
-    var state by remember(previewBitmap) { mutableStateOf<FlattenState>(FlattenState.Working) }
+    var state by remember(previewBitmap, preview.isLoading) {
+        mutableStateOf<FlattenState>(
+            if (!preview.isLoading && previewBitmap == null) FlattenState.NoText else FlattenState.Working
+        )
+    }
     var showAfter by remember { mutableStateOf(true) }
 
-    LaunchedEffect(previewBitmap) {
+    DisposableEffect(state) {
+        val readyResult = (state as? FlattenState.Ready)?.result
+        onDispose {
+            if (readyResult != null && !readyResult.isRecycled) readyResult.recycle()
+        }
+    }
+
+    LaunchedEffect(previewBitmap, preview.isLoading) {
+        if (!preview.isLoading && previewBitmap == null) {
+            state = FlattenState.NoText
+            return@LaunchedEffect
+        }
         val bmp = previewBitmap ?: return@LaunchedEffect
         state = withContext(Dispatchers.Default) {
             runCatching {
                 val est = PageFlattener.estimate(bmp)
                 when {
                     est == null -> FlattenState.NoText
-                    PageFlattener.isFlat(est.field, bmp.width) -> FlattenState.AlreadyFlat
+                    PageFlattener.isFlat(est.field, bmp.width, bmp.height) -> FlattenState.AlreadyFlat
                     else -> FlattenState.Ready(est.field, bmp.width, PageFlattener.apply(bmp, est.field))
                 }
             }.getOrDefault(FlattenState.NoText)
@@ -110,13 +127,14 @@ fun FlattenDialog(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                        .background(Color(0xFF0F131A)),
                     contentAlignment = Alignment.Center
                 ) {
                     val shown = if (ready != null && showAfter) ready.result else previewBitmap
-                    if (shown != null) {
+                    if (shown != null && !shown.isRecycled) {
+                        val imageBitmap = remember(shown) { shown.asImageBitmap() }
                         Image(
-                            bitmap = shown.asImageBitmap(),
+                            bitmap = imageBitmap,
                             contentDescription = null,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()

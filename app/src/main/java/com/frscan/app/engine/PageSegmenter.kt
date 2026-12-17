@@ -54,6 +54,7 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
         fun pooledFloats(): Long = free.entries.sumOf { (size, q) -> size.toLong() * q.size }
     }
 
+    @Volatile
     private var buffersRef = SoftReference<Buffers>(null)
     private var buffers: Buffers? = null
 
@@ -67,11 +68,10 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
     internal fun pooledFloats(): Long = buffersRef.get()?.pooledFloats() ?: 0L
 
     /** Sheet probability (0..1) per cell, row-major [OUTPUT] x [OUTPUT]. [pixels] is ARGB. */
-    @Synchronized
     fun segment(pixels: IntArray, width: Int, height: Int): FloatArray {
         val n = INPUT
         val small = if (width == n && height == n) pixels else AutoDocumentDetector.areaDownsample(pixels, width, height, n, n)
-        return run(small)
+        return synchronized(this) { run(small) }
     }
 
     private fun run(small: IntArray): FloatArray {
@@ -352,7 +352,7 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
                                     val xx = i * stride - 1 + kx
                                     if (xx in 0 until xw) out[dst + i] += wv * xv[row + xx]
                                 }
-                                for (i in iHi + 1 until ow) {
+                                for (i in max(iLo, iHi + 1) until ow) {
                                     val xx = i * stride - 1 + kx
                                     if (xx in 0 until xw) out[dst + i] += wv * xv[row + xx]
                                 }
@@ -398,8 +398,20 @@ class PageSegmenter private constructor(private val convs: List<Conv>) {
                 }
             }
         }
-        body(0, min(count, chunk))
-        latch.await()
+        try {
+            body(0, min(count, chunk))
+        } finally {
+            var interrupted = false
+            while (true) {
+                try {
+                    latch.await()
+                    break
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                }
+            }
+            if (interrupted) Thread.currentThread().interrupt()
+        }
         synchronized(latch) { failure }?.let { throw it }
     }
 

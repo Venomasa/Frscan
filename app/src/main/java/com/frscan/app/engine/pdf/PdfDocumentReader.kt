@@ -33,8 +33,12 @@ class PdfDocumentReader(
     private data class InObjStm(val streamNum: Int, val index: Int) : XrefEntry
 
     private val entries = HashMap<Int, XrefEntry>()
-    private val objectCache = HashMap<Int, PdfObj>()
-    private val objStmCache = HashMap<Int, Map<Int, PdfObj>>()
+    private val objectCache = object : LinkedHashMap<Int, PdfObj>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, PdfObj>?): Boolean = size > 512
+    }
+    private val objStmCache = object : LinkedHashMap<Int, Map<Int, PdfObj>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Map<Int, PdfObj>>?): Boolean = size > 24
+    }
     private var trailer: PdfDict = PdfDict(emptyMap())
     private var repaired = false
     private val resolving = HashSet<Int>()
@@ -78,8 +82,9 @@ class PdfDocumentReader(
         encryptObjNum = (enc as? PdfRef)?.num ?: -1
         if (enc == null) return
         val dict = runCatching { resolveDict(enc) }.getOrNull() ?: return
-        val fileId = ((trailer["ID"] as? PdfArray)?.items?.firstOrNull() as? PdfString)?.bytes ?: ByteArray(0)
-        security = runCatching { PdfSecurityHandler.open(dict, fileId, password ?: "") }.getOrNull()
+        val idArray = resolve(trailer["ID"]) as? PdfArray
+        val fileId = (resolve(idArray?.items?.firstOrNull()) as? PdfString)?.bytes ?: ByteArray(0)
+        security = runCatching { PdfSecurityHandler.open(dict, fileId, password ?: "", ::resolve) }.getOrNull()
         // Objects read while opening the handler must be read again with decryption
         objectCache.clear()
         objStmCache.clear()
@@ -88,7 +93,7 @@ class PdfDocumentReader(
     // ---------------------------------------------------------------- cross-reference loading
 
     private fun findStartXref(): Long {
-        val tail = minOf(src.size, 2048L)
+        val tail = minOf(src.size, 8192L)
         val keyword = "startxref"
         var p = src.size - keyword.length
         val stop = src.size - tail
@@ -100,7 +105,7 @@ class PdfDocumentReader(
                     break
                 }
             }
-            if (match) {
+            if (match && (p == 0L || !PdfParser.isRegular(src.byteAt(p - 1))) && !PdfParser.isRegular(src.byteAt(p + keyword.length))) {
                 val parser = PdfParser(src, p + keyword.length)
                 parser.skipWhitespaceAndComments()
                 return parser.readRegularToken().toLongOrNull() ?: -1L
@@ -110,20 +115,36 @@ class PdfDocumentReader(
         return -1L
     }
 
+    private fun mergeMissingTrailerKeys(primary: PdfDict, fallback: PdfDict): PdfDict {
+        val merged = LinkedHashMap(primary.map)
+        for (key in arrayOf("Root", "Encrypt", "ID", "Info", "Size")) {
+            if (merged[key] == null && fallback[key] != null) merged[key] = fallback[key]!!
+        }
+        return PdfDict(merged)
+    }
+
     private fun loadXrefChain(): Boolean {
         var offset = findStartXref()
         if (offset < 0) return false
         val visited = HashSet<Long>()
         var first = true
         while (offset >= 0 && visited.add(offset)) {
-            val section = readXrefSection(offset) ?: return false
+            val sectionFree = HashSet<Int>()
+            val section = readXrefSection(offset, sectionFree, overrideFree = null) ?: return false
             if (first) {
                 trailer = section
                 first = false
+            } else {
+                trailer = mergeMissingTrailerKeys(trailer, section)
             }
-            // Hybrid files: a classic trailer may point to an additional xref stream
+            // Hybrid files (ISO 32000-1 7.5.8.4): a classic trailer may point to an XRefStm for the
+            // same revision whose entries override free placeholders written by that classic table.
             (section["XRefStm"] as? PdfNumber)?.let { stm ->
-                runCatching { readXrefSection(stm.asLong) }
+                runCatching {
+                    readXrefSection(stm.asLong, null, overrideFree = sectionFree)?.let { stmTrailer ->
+                        trailer = mergeMissingTrailerKeys(trailer, stmTrailer)
+                    }
+                }
             }
             offset = (section["Prev"] as? PdfNumber)?.asLong ?: -1L
         }
@@ -131,21 +152,25 @@ class PdfDocumentReader(
     }
 
     /** Reads one xref section (table or stream) and returns its trailer dictionary. */
-    private fun readXrefSection(offset: Long): PdfDict? {
+    private fun readXrefSection(
+        offset: Long,
+        recordFree: MutableSet<Int>?,
+        overrideFree: Set<Int>?
+    ): PdfDict? {
         val parser = PdfParser(src, offset)
         parser.skipWhitespaceAndComments()
         val start = parser.pos
         val token = parser.readRegularToken()
-        if (token == "xref") return readXrefTable(parser)
+        if (token == "xref") return readXrefTable(parser, recordFree)
         parser.pos = start
         val (_, obj) = parser.parseIndirectObject()
         val stream = obj as? PdfStream ?: return null
         if (stream.dict.name("Type") != "XRef") return null
-        readXrefStream(stream)
+        readXrefStream(stream, overrideFree)
         return stream.dict
     }
 
-    private fun readXrefTable(parser: PdfParser): PdfDict? {
+    private fun readXrefTable(parser: PdfParser, recordFree: MutableSet<Int>?): PdfDict? {
         while (true) {
             parser.skipWhitespaceAndComments()
             val save = parser.pos
@@ -168,16 +193,21 @@ class PdfDocumentReader(
                 val type = parser.readRegularToken()
                 val num = startNum + i
                 if (type == "n" && num !in entries && off > 0) entries[num] = InFile(off, gen)
-                if (type == "f" && num !in entries) entries[num] = InFile(-1, gen)
+                if (type == "f" && num !in entries) {
+                    entries[num] = InFile(-1, gen)
+                    recordFree?.add(num)
+                }
             }
         }
     }
 
-    private fun readXrefStream(stream: PdfStream) {
+    private fun readXrefStream(stream: PdfStream, overrideFree: Set<Int>?) {
         val dict = stream.dict
         val w = (dict["W"] as? PdfArray)?.items?.map { (it as? PdfNumber)?.asInt ?: 0 }
             ?: throw PdfFormatException("XRef stream without /W")
-        if (w.size < 3) throw PdfFormatException("Bad /W")
+        if (w.size < 3 || w[0] < 0 || w[1] < 0 || w[2] < 0 || w[0] > 8 || w[1] > 8 || w[2] > 8) {
+            throw PdfFormatException("Bad /W")
+        }
         val size = (dict["Size"] as? PdfNumber)?.asInt ?: 0
         val index = (dict["Index"] as? PdfArray)?.items?.map { (it as? PdfNumber)?.asInt ?: 0 }
             ?: listOf(0, size)
@@ -196,7 +226,8 @@ class PdfDocumentReader(
                 val f3 = readField(data, p + w[0] + w[1], w[2])
                 p += rowLen
                 val num = startNum + k
-                if (num in entries) continue
+                val canOverride = overrideFree != null && num in overrideFree && type != 0L
+                if (num in entries && !canOverride) continue
                 when (type) {
                     0L -> entries[num] = InFile(-1, f3.toInt())
                     1L -> entries[num] = InFile(f2, f3.toInt())
@@ -224,6 +255,22 @@ class PdfDocumentReader(
         val n = src.size
         while (p < n) {
             val c = src.byteAt(p)
+            // Skip stream payloads so binary data containing "N G obj" never corrupts the table
+            if (c == 's'.code && (p == 0L || !PdfParser.isRegular(src.byteAt(p - 1))) && matchesAt(p, "stream")) {
+                val after = p + 6
+                val next = src.byteAt(after)
+                if (next == 10 || next == 13) {
+                    var q = after + 1
+                    while (q <= n - 9) {
+                        if (src.byteAt(q) == 'e'.code && matchesAt(q, "endstream") && !PdfParser.isRegular(src.byteAt(q - 1))) {
+                            p = q + 9
+                            break
+                        }
+                        q++
+                    }
+                    if (q <= n - 9) continue
+                }
+            }
             if (c == 'o'.code && src.byteAt(p + 1) == 'b'.code && src.byteAt(p + 2) == 'j'.code &&
                 !PdfParser.isRegular(src.byteAt(p + 3))
             ) {
@@ -233,13 +280,24 @@ class PdfDocumentReader(
                 p += 3
                 continue
             }
-            if (c == 't'.code && matchesAt(p, "trailer")) {
+            if (c == 't'.code && (p == 0L || !PdfParser.isRegular(src.byteAt(p - 1))) && matchesAt(p, "trailer")) {
                 runCatching {
                     val parser = PdfParser(src, p + 7)
-                    (parser.parseObject() as? PdfDict)?.let { lastTrailer = it }
+                    (parser.parseObject() as? PdfDict)?.let {
+                        lastTrailer = if (lastTrailer == null) it else mergeMissingTrailerKeys(it, lastTrailer!!)
+                    }
                 }
             }
             p++
+        }
+        // PDF 1.5+ files may store trailer entries inside /Type /XRef stream dicts instead of `trailer`
+        if (lastTrailer == null) {
+            for (num in entries.keys.toList()) {
+                val obj = runCatching { getObject(num) }.getOrNull() as? PdfStream ?: continue
+                if (obj.dict.name("Type") == "XRef" && obj.dict["Root"] != null) {
+                    lastTrailer = obj.dict
+                }
+            }
         }
         // An encrypted file needs its key before object streams can be read
         lastTrailer?.let { t ->
@@ -428,12 +486,15 @@ internal fun decodeStreamData(dict: PdfDict, raw: ByteArray): ByteArray {
     return data
 }
 
+private const val MAX_INFLATE_BYTES = 64 * 1024 * 1024
+
 private fun inflate(input: ByteArray): ByteArray {
     val inflater = Inflater()
     try {
         inflater.setInput(input)
-        val out = ByteArrayOutputStream(maxOf(64, input.size * 3))
+        val out = ByteArrayOutputStream(minOf(MAX_INFLATE_BYTES, maxOf(64, input.size * 3)))
         val buf = ByteArray(16 * 1024)
+        var total = 0
         while (!inflater.finished()) {
             val n = try {
                 inflater.inflate(buf)
@@ -443,6 +504,8 @@ private fun inflate(input: ByteArray): ByteArray {
             if (n == 0) {
                 if (inflater.needsInput() || inflater.needsDictionary()) break
             } else {
+                total += n
+                if (total > MAX_INFLATE_BYTES) throw PdfFormatException("Inflated stream exceeds limit")
                 out.write(buf, 0, n)
             }
         }
@@ -458,8 +521,15 @@ private fun applyPredictor(data: ByteArray, parms: PdfDict?): ByteArray {
     val colors = (parms?.get("Colors") as? PdfNumber)?.asInt ?: 1
     val bpc = (parms?.get("BitsPerComponent") as? PdfNumber)?.asInt ?: 8
     val columns = (parms?.get("Columns") as? PdfNumber)?.asInt ?: 1
-    val bpp = maxOf(1, colors * bpc / 8)
-    val rowLen = (columns * colors * bpc + 7) / 8
+    if (colors !in 1..16 || bpc !in listOf(1, 2, 4, 8, 16) || columns !in 1..1_000_000) {
+        throw PdfFormatException("Invalid DecodeParms")
+    }
+    val bpp = maxOf(1, (colors * bpc + 7) / 8)
+    val rowLenLong = (columns.toLong() * colors.toLong() * bpc.toLong() + 7L) / 8L
+    if (rowLenLong <= 0L || rowLenLong > 16L * 1024L * 1024L) {
+        throw PdfFormatException("Invalid predictor row length")
+    }
+    val rowLen = rowLenLong.toInt()
     if (predictor == 2) {
         if (bpc != 8) return data
         val out = data.copyOf()

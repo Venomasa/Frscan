@@ -62,7 +62,7 @@ class PdfPageCopier(private val reader: PdfDocumentReader) {
         pageBody.writeAscii("<< /Parent $parentNum 0 R ")
         for ((k, v) in pageMap) {
             pageBody.writeAscii("/")
-            pageBody.writeLatin1(k)
+            pageBody.writeLatin1(PdfName.escapeForWrite(k))
             pageBody.writeAscii(" ")
             serialize(v, pageBody, ::mapRef)
             pageBody.writeAscii(" ")
@@ -80,7 +80,7 @@ class PdfPageCopier(private val reader: PdfDocumentReader) {
                     for ((k, v) in obj.dict.map) {
                         if (k == "Length") continue
                         dictOut.writeAscii("/")
-                        dictOut.writeLatin1(k)
+                        dictOut.writeLatin1(PdfName.escapeForWrite(k))
                         dictOut.writeAscii(" ")
                         serialize(v, dictOut, ::mapRef)
                         dictOut.writeAscii(" ")
@@ -98,10 +98,47 @@ class PdfPageCopier(private val reader: PdfDocumentReader) {
         return newPageNum
     }
 
-    /** Upper-bound size in bytes of everything [copyPage] would write for this page. */
-    fun estimatePageBytes(pageIndex: Int): Long {
-        val info = reader.pages.getOrNull(pageIndex) ?: return Long.MAX_VALUE
+    /** True when the source PDF has an interactive AcroForm with /NeedAppearances true (rasterize to preserve values). */
+    fun hasFormNeedAppearances(): Boolean {
+        val root = reader.resolveDict(reader.trailerDict["Root"]) ?: return false
+        val acroForm = reader.resolveDict(root["AcroForm"]) ?: return false
+        return (reader.resolve(acroForm["NeedAppearances"]) as? PdfBool)?.value == true
+    }
+
+    /**
+     * True when [pageIndex] declares at least one font (directly or inside a Form XObject),
+     * distinguishing true text PDFs from scanned image-only PDFs that need OCR when searchable.
+     */
+    fun pageHasFonts(pageIndex: Int): Boolean {
+        val info = reader.pages.getOrNull(pageIndex) ?: return false
         val visited = HashSet<Int>()
+        fun resourcesHaveFont(resObj: PdfObj?, depth: Int): Boolean {
+            if (depth > 8 || resObj == null) return false
+            if (resObj is PdfRef && !visited.add(resObj.num)) return false
+            val res = reader.resolveDict(resObj) ?: return false
+            val fonts = reader.resolveDict(res["Font"])
+            if (fonts != null && fonts.map.isNotEmpty()) return true
+            val xobjs = reader.resolveDict(res["XObject"]) ?: return false
+            for ((_, ref) in xobjs.map) {
+                val stream = reader.resolve(ref) as? PdfStream ?: continue
+                if (stream.dict.name("Subtype") == "Form" && resourcesHaveFont(stream.dict["Resources"], depth + 1)) {
+                    return true
+                }
+            }
+            return false
+        }
+        return resourcesHaveFont(info.dict["Resources"] ?: info.inheritedResources, 0)
+    }
+
+    /** Upper-bound size in bytes of everything [copyPage] would write for this page. */
+    fun estimatePageBytes(pageIndex: Int): Long = estimateIncrementalPageBytes(pageIndex, HashSet())
+
+    /**
+     * Incremental size in bytes added by [pageIndex] given object numbers already counted for
+     * earlier pages in the same export, so shared fonts are not double-counted on every page.
+     */
+    fun estimateIncrementalPageBytes(pageIndex: Int, counted: MutableSet<Int>): Long {
+        val info = reader.pages.getOrNull(pageIndex) ?: return Long.MAX_VALUE
         val stack = ArrayDeque<PdfObj>()
         var total = 512L
         for ((k, v) in info.dict.map) if (k !in DROPPED_KEYS) stack.addLast(v)
@@ -109,7 +146,7 @@ class PdfPageCopier(private val reader: PdfDocumentReader) {
         while (stack.isNotEmpty()) {
             when (val o = stack.removeLast()) {
                 is PdfRef -> {
-                    if (o.num == info.ref.num || !visited.add(o.num)) continue
+                    if (o.num == info.ref.num || !counted.add(o.num)) continue
                     val target = reader.getObject(o.num)
                     if (target is PdfDict && isPageTreeNode(target)) continue
                     total += 48
@@ -117,11 +154,11 @@ class PdfPageCopier(private val reader: PdfDocumentReader) {
                 }
                 is PdfStream -> {
                     total += o.dataLength + 96
-                    for ((k, v) in o.dict.map) if (k != "Length" && k !in DROPPED_KEYS) stack.addLast(v)
+                    for ((k, v) in o.dict.map) if (k != "Length") stack.addLast(v)
                 }
-                is PdfDict -> for ((k, v) in o.map) {
+                is PdfDict -> for ((_, v) in o.map) {
                     total += 16
-                    if (k !in DROPPED_KEYS) stack.addLast(v)
+                    stack.addLast(v)
                 }
                 is PdfArray -> {
                     total += 4L * o.items.size
@@ -171,7 +208,7 @@ internal fun serialize(obj: PdfObj, out: ByteArrayOutputStream, mapRef: (PdfRef)
         is PdfNumber -> out.writeAscii(obj.raw)
         is PdfName -> {
             out.writeAscii("/")
-            out.writeLatin1(obj.raw)
+            out.writeLatin1(PdfName.escapeForWrite(obj.raw))
         }
         is PdfString -> {
             out.write('<'.code)
@@ -193,9 +230,8 @@ internal fun serialize(obj: PdfObj, out: ByteArrayOutputStream, mapRef: (PdfRef)
         is PdfDict -> {
             out.writeAscii("<<")
             for ((k, v) in obj.map) {
-                if (k == "Parent") continue
                 out.writeAscii(" /")
-                out.writeLatin1(k)
+                out.writeLatin1(PdfName.escapeForWrite(k))
                 out.writeAscii(" ")
                 serialize(v, out, mapRef)
             }

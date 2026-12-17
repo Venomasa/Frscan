@@ -21,12 +21,49 @@ class DewarpField(
     val maxShift: Float get() = shift.maxOfOrNull { abs(it) } ?: 0f
 
     fun shiftAt(x: Float, y: Float): Float {
-        val (s0, s1, fx) = locate(xs, x)
-        val (b0, b1, fy) = locate(ys, y)
         val n = xs.size
-        val top = shift[b0 * n + s0] * (1 - fx) + shift[b0 * n + s1] * fx
-        val bottom = shift[b1 * n + s0] * (1 - fx) + shift[b1 * n + s1] * fx
-        return top * (1 - fy) + bottom * fy
+        val m = ys.size
+        val s0: Int
+        val s1: Int
+        val fx: Float
+        when {
+            n <= 1 || x <= xs[0] -> { s0 = 0; s1 = 0; fx = 0f }
+            x >= xs[n - 1] -> { s0 = n - 1; s1 = n - 1; fx = 0f }
+            else -> {
+                var lo = 0
+                var hi = n - 2
+                while (lo < hi) {
+                    val mid = (lo + hi + 1) ushr 1
+                    if (xs[mid] <= x) lo = mid else hi = mid - 1
+                }
+                s0 = lo
+                s1 = lo + 1
+                val span = xs[s1] - xs[s0]
+                fx = if (span > 1e-6f) (x - xs[s0]) / span else 0f
+            }
+        }
+        val b0: Int
+        val b1: Int
+        val fy: Float
+        when {
+            m <= 1 || y <= ys[0] -> { b0 = 0; b1 = 0; fy = 0f }
+            y >= ys[m - 1] -> { b0 = m - 1; b1 = m - 1; fy = 0f }
+            else -> {
+                var lo = 0
+                var hi = m - 2
+                while (lo < hi) {
+                    val mid = (lo + hi + 1) ushr 1
+                    if (ys[mid] <= y) lo = mid else hi = mid - 1
+                }
+                b0 = lo
+                b1 = lo + 1
+                val span = ys[b1] - ys[b0]
+                fy = if (span > 1e-6f) (y - ys[b0]) / span else 0f
+            }
+        }
+        val top = shift[b0 * n + s0] * (1f - fx) + shift[b0 * n + s1] * fx
+        val bottom = shift[b1 * n + s0] * (1f - fx) + shift[b1 * n + s1] * fx
+        return top * (1f - fy) + bottom * fy
     }
 
     /** The same field for an image [factor] times larger. */
@@ -35,16 +72,6 @@ class DewarpField(
         FloatArray(ys.size) { ys[it] * factor },
         FloatArray(shift.size) { shift[it] * factor }
     )
-
-    private data class Cell(val i0: Int, val i1: Int, val f: Float)
-
-    private fun locate(nodes: FloatArray, v: Float): Cell {
-        if (nodes.size == 1 || v <= nodes[0]) return Cell(0, 0, 0f)
-        if (v >= nodes[nodes.size - 1]) return Cell(nodes.size - 1, nodes.size - 1, 0f)
-        var i = 0
-        while (i < nodes.size - 2 && v > nodes[i + 1]) i++
-        return Cell(i, i + 1, (v - nodes[i]) / (nodes[i + 1] - nodes[i]))
-    }
 }
 
 /**
@@ -91,7 +118,18 @@ object PageDewarper {
             return smooth(p, 1)
         }
 
-        val spacing = lineSpacing(profile(w / 4, w - w / 4), h) ?: return null
+        val spacing = lineSpacing(profile(w / 4, w - w / 4), h) ?: run {
+            // Steep curls or two-column gutters can smear a wide projection; fall back to narrow strips.
+            val halfW = max(16, w / 16)
+            val candidates = ArrayList<Int>(5)
+            for (frac in floatArrayOf(0.20f, 0.35f, 0.50f, 0.65f, 0.80f)) {
+                val cx = (w * frac).roundToInt()
+                lineSpacing(profile(cx - halfW, cx + halfW), h)?.let { candidates += it }
+            }
+            if (candidates.isEmpty()) return null
+            candidates.sort()
+            candidates[candidates.size / 2]
+        }
         val strips = (w / 32).coerceIn(12, 40)
         val blocks = (h / max(spacing * 5, 60)).coerceIn(4, 16)
         val stripW = w.toFloat() / strips
@@ -133,7 +171,7 @@ object PageDewarper {
         }
         val share = if (tried == 0) 0f else valid.toFloat() / tried
         if (share < MIN_VALID_SHARE) return null
-        smoothField(shift, strips, blocks)
+        smoothField(shift, strips, blocks, blockH)
         return Estimate(DewarpField(xs, ys, shift), share, spacing)
     }
 
@@ -268,20 +306,32 @@ object PageDewarper {
         return out
     }
 
-    /** Median of three then a small box blur, across strips and across blocks. */
-    private fun smoothField(f: FloatArray, sw: Int, bh: Int) {
+    private fun median3(a: Float, b: Float, c: Float): Float =
+        max(min(a, b), min(max(a, b), c))
+
+    /** Median of three then a small box blur, across strips and across blocks, keeping y + shift monotonic. */
+    private fun smoothField(f: FloatArray, sw: Int, bh: Int, blockH: Float) {
         val tmp = f.copyOf()
-        for (b in 0 until bh) for (s in 0 until sw) {
-            if (s == 0 || s == sw - 1) continue
-            val v = floatArrayOf(tmp[b * sw + s - 1], tmp[b * sw + s], tmp[b * sw + s + 1]).sorted()[1]
-            f[b * sw + s] = v
+        for (b in 0 until bh) {
+            val row = b * sw
+            for (s in 1 until sw - 1) {
+                f[row + s] = median3(tmp[row + s - 1], tmp[row + s], tmp[row + s + 1])
+            }
         }
-        for (b in 0 until bh) for (s in 0 until sw) {
-            if (bh < 3) break
-            val lo = max(0, b - 1)
-            val hi = min(bh - 1, b + 1)
-            val vals = (lo..hi).map { f[it * sw + s] }.sorted()
-            tmp[b * sw + s] = vals[vals.size / 2]
+        if (bh >= 3) {
+            for (b in 0 until bh) {
+                val bLo = max(0, b - 1)
+                val bHi = min(bh - 1, b + 1)
+                for (s in 0 until sw) {
+                    tmp[b * sw + s] = if (bLo == b || bHi == b) {
+                        0.5f * (f[bLo * sw + s] + f[bHi * sw + s])
+                    } else {
+                        median3(f[bLo * sw + s], f[b * sw + s], f[bHi * sw + s])
+                    }
+                }
+            }
+        } else {
+            System.arraycopy(f, 0, tmp, 0, f.size)
         }
         for (b in 0 until bh) for (s in 0 until sw) {
             var acc = 0f
@@ -291,6 +341,15 @@ object PageDewarper {
                 cnt++
             }
             f[b * sw + s] = acc / cnt
+        }
+        // Prevent vertical self-folding: output rows must map monotonically in source Y.
+        val minStep = -0.8f * blockH
+        for (s in 0 until sw) {
+            for (b in 1 until bh) {
+                val prev = f[(b - 1) * sw + s]
+                val cur = f[b * sw + s]
+                if (cur - prev < minStep) f[b * sw + s] = prev + minStep
+            }
         }
     }
 
@@ -303,28 +362,33 @@ object PageDewarper {
         src: IntArray, srcTop: Int, srcRows: Int, w: Int, fullH: Int,
         field: DewarpField, y0: Int, y1: Int, out: IntArray
     ) {
-        val shifts = FloatArray(w)
-        for (y in y0 until y1) {
-            val fy = y.toFloat() + 0.5f
-            // The field changes slowly: sample it every 8 pixels and interpolate
-            var x = 0
-            while (x < w) {
-                val xe = min(w - 1, x + 8)
-                val a = field.shiftAt(x + 0.5f, fy)
-                val b = field.shiftAt(xe + 0.5f, fy)
-                for (k in x..xe) shifts[k] = if (xe == x) a else a + (b - a) * (k - x) / (xe - x)
-                x = xe + 1
-            }
-            val row = (y - y0) * w
-            for (xx in 0 until w) {
-                val sy = (y + shifts[xx]).coerceIn(0f, (fullH - 1).toFloat())
-                val iy = floor(sy).toInt()
-                val f = sy - iy
-                val r0 = (iy - srcTop).coerceIn(0, srcRows - 1)
-                val r1 = (iy + 1 - srcTop).coerceIn(0, srcRows - 1)
-                val p0 = src[r0 * w + xx]
-                val p1 = src[r1 * w + xx]
-                out[row + xx] = if (f < 0.004f || p0 == p1) p0 else blend(p0, p1, f)
+        val totalRows = y1 - y0
+        if (totalRows <= 0) return
+        ParallelWork.runBands(totalRows, minBandRows = 48) { bandStart, bandEnd ->
+            val shifts = FloatArray(w)
+            for (relY in bandStart until bandEnd) {
+                val y = y0 + relY
+                val fy = y.toFloat() + 0.5f
+                // The field changes slowly: sample it every 8 pixels and interpolate
+                var x = 0
+                while (x < w) {
+                    val xe = min(w - 1, x + 8)
+                    val a = field.shiftAt(x + 0.5f, fy)
+                    val b = field.shiftAt(xe + 0.5f, fy)
+                    for (k in x..xe) shifts[k] = if (xe == x) a else a + (b - a) * (k - x) / (xe - x)
+                    x = xe + 1
+                }
+                val row = relY * w
+                for (xx in 0 until w) {
+                    val sy = (y + shifts[xx]).coerceIn(0f, (fullH - 1).toFloat())
+                    val iy = floor(sy).toInt()
+                    val f = sy - iy
+                    val r0 = (iy - srcTop).coerceIn(0, srcRows - 1)
+                    val r1 = (iy + 1 - srcTop).coerceIn(0, srcRows - 1)
+                    val p0 = src[r0 * w + xx]
+                    val p1 = src[r1 * w + xx]
+                    out[row + xx] = if (f < 0.004f || p0 == p1) p0 else blend(p0, p1, f)
+                }
             }
         }
     }
@@ -356,16 +420,29 @@ object PageFlattener {
      * lines could be followed.
      */
     fun estimate(bitmap: android.graphics.Bitmap): PageDewarper.Estimate? {
-        val long = max(bitmap.width, bitmap.height)
+        val readable = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            bitmap.config == android.graphics.Bitmap.Config.HARDWARE
+        ) {
+            bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false) ?: return null
+        } else {
+            bitmap
+        }
+        val long = max(readable.width, readable.height)
         val s = min(1f, PageDewarper.ESTIMATE_MAX_DIMENSION.toFloat() / long)
-        val w = max(1, (bitmap.width * s).roundToInt())
-        val h = max(1, (bitmap.height * s).roundToInt())
-        val small = if (s < 1f) android.graphics.Bitmap.createScaledBitmap(bitmap, w, h, true) else bitmap
+        val w = max(1, (readable.width * s).roundToInt())
+        val h = max(1, (readable.height * s).roundToInt())
+        var small: android.graphics.Bitmap? = null
         val px = IntArray(w * h)
         try {
-            small.getPixels(px, 0, w, 0, 0, w, h)
+            val target = if (s < 1f) {
+                android.graphics.Bitmap.createScaledBitmap(readable, w, h, true).also { small = it }
+            } else {
+                readable
+            }
+            target.getPixels(px, 0, w, 0, 0, w, h)
         } finally {
-            if (small !== bitmap) small.recycle()
+            if (small != null && small !== readable && small !== bitmap) small?.recycle()
+            if (readable !== bitmap) readable.recycle()
         }
         val gray = IntArray(w * h) { i ->
             val p = px[i]
@@ -375,16 +452,24 @@ object PageFlattener {
         return est.copy(field = est.field.scaled(bitmap.width.toFloat() / w))
     }
 
-    /** True when the bend is too small to be worth changing the page ([field] at [width] pixels). */
-    fun isFlat(field: DewarpField, width: Int): Boolean {
-        val scale = max(1f, width.toFloat() / PageDewarper.ESTIMATE_MAX_DIMENSION)
+    /** True when the bend is too small to be worth changing the page ([field] at [width] x [height]). */
+    fun isFlat(field: DewarpField, width: Int, height: Int = width): Boolean {
+        val scale = max(1f, max(width, height).toFloat() / PageDewarper.ESTIMATE_MAX_DIMENSION)
         return field.maxShift < PageDewarper.FLAT_SHIFT * scale
     }
 
     /** A new bitmap with [field] (for [bitmap]'s size) applied, band by band. */
     fun apply(bitmap: android.graphics.Bitmap, field: DewarpField): android.graphics.Bitmap {
-        val w = bitmap.width
-        val h = bitmap.height
+        val readable = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            bitmap.config == android.graphics.Bitmap.Config.HARDWARE
+        ) {
+            bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                ?: throw IllegalStateException("Failed to convert hardware bitmap for flattening")
+        } else {
+            bitmap
+        }
+        val w = readable.width
+        val h = readable.height
         val out = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
         try {
             var y0 = 0
@@ -394,7 +479,7 @@ object PageFlattener {
                 val range = PageDewarper.sourceRange(field, y0, y1, h)
                 val rows = range.last - range.first + 1
                 val src = IntArray(w * rows)
-                bitmap.getPixels(src, 0, w, 0, range.first, w, rows)
+                readable.getPixels(src, 0, w, 0, range.first, w, rows)
                 PageDewarper.remapRows(src, range.first, rows, w, h, field, y0, y1, dst)
                 out.setPixels(dst, 0, w, 0, y0, w, y1 - y0)
                 y0 = y1
@@ -402,6 +487,8 @@ object PageFlattener {
         } catch (t: Throwable) {
             out.recycle()
             throw t
+        } finally {
+            if (readable !== bitmap) readable.recycle()
         }
         return out
     }

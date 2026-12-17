@@ -22,6 +22,9 @@ data class SemVer(
     }
 
     companion object {
+        private val CORE_SEGMENT_REGEX = Regex("^(0|[1-9][0-9]*)$")
+        private val PRE_RELEASE_SEGMENT_REGEX = Regex("^[0-9A-Za-z-]+$")
+
         private fun comparePreRelease(a: String, b: String): Int {
             val partsA = a.split('.')
             val partsB = b.split('.')
@@ -35,7 +38,7 @@ data class SemVer(
                     numA != null && numB != null -> numA.compareTo(numB)
                     numA != null -> -1 // SemVer 2.0.0: numeric identifiers have lower precedence than non-numeric
                     numB != null -> 1
-                    else -> segA.compareTo(segB, ignoreCase = true)
+                    else -> segA.compareTo(segB)
                 }
                 if (cmp != 0) return cmp
             }
@@ -57,6 +60,9 @@ data class SemVer(
             val prePart = if (dashIdx >= 0) {
                 val candidate = cleaned.substring(dashIdx + 1)
                 if (candidate.isBlank()) return null
+                // Strict SemVer 2.0.0 dot-separated [0-9A-Za-z-]+ identifiers: blocks '/' and '..'
+                val preSegments = candidate.split('.')
+                if (preSegments.any { it.isEmpty() || !PRE_RELEASE_SEGMENT_REGEX.matches(it) }) return null
                 candidate
             } else {
                 null
@@ -64,6 +70,7 @@ data class SemVer(
 
             val parts = corePart.split('.')
             if (parts.size !in 2..3) return null
+            if (parts.any { !CORE_SEGMENT_REGEX.matches(it) }) return null
 
             val major = parts[0].toIntOrNull() ?: return null
             val minor = parts[1].toIntOrNull() ?: return null

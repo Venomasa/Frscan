@@ -71,7 +71,8 @@ class PdfImportEngine(
         private val PDF_EXT_REGEX = Regex("\\.pdf$", RegexOption.IGNORE_CASE)
 
         /**
-         * Computes high-DPI render dimensions (~300 DPI for A4) capped safely by pixel budget.
+         * Computes high-DPI render dimensions (~300 DPI for A4) capped safely by pixel budget and
+         * maximum single edge (4096px) so extreme skinny receipts never exceed texture/memory limits.
          */
         fun computeRenderDimensions(pageWidthPt: Int, pageHeightPt: Int): Pair<Int, Int> {
             val safeW = max(1, pageWidthPt)
@@ -80,6 +81,13 @@ class PdfImportEngine(
             val baseScale = (TARGET_LONG_EDGE_PX / longPt).coerceIn(2.0f, 4.5f)
             var w = (safeW * baseScale).roundToInt().coerceAtLeast(1)
             var h = (safeH * baseScale).roundToInt().coerceAtLeast(1)
+            val maxEdge = 4096
+            val curLong = max(w, h)
+            if (curLong > maxEdge) {
+                val edgeScale = maxEdge.toDouble() / curLong.toDouble()
+                w = (w * edgeScale).roundToInt().coerceAtLeast(1)
+                h = (h * edgeScale).roundToInt().coerceAtLeast(1)
+            }
             val totalPixels = w.toLong() * h.toLong()
             if (totalPixels > MAX_RENDER_PIXELS) {
                 val downscale = sqrt(MAX_RENDER_PIXELS.toDouble() / totalPixels.toDouble())
@@ -126,12 +134,24 @@ class PdfImportEngine(
                 is PdfCheck.Unlocked -> {
                     val copy = File(storage.cameraTempDir, "pdf_dec_${UUID.randomUUID().toString().take(10)}.pdf")
                     decryptedFile = copy
-                    if (writeDecryptedCopy(check.reader, copy, displayTitle)) {
-                        renderSource = copy
-                        vectorCandidate = copy
-                        vectorPageCount = check.pageCount
+                    val copiedOk = try {
+                        val checkCancel: () -> Unit = {
+                            if (coroutineContext[kotlinx.coroutines.Job]?.isActive == false) {
+                                throw CancellationException("Import cancelled")
+                            }
+                        }
+                        writeDecryptedCopy(check.reader, copy, displayTitle, checkCancel)
+                    } finally {
+                        check.reader.close()
                     }
-                    check.reader.close()
+                    if (!copiedOk) {
+                        // Password was accepted, so never fall through to PdfRenderer(staged) which
+                        // would falsely report "Wrong password" on a damaged/unwritable stream.
+                        return@withContext null
+                    }
+                    renderSource = copy
+                    vectorCandidate = copy
+                    vectorPageCount = check.pageCount.coerceAtMost(MAX_IMPORT_PAGES)
                 }
                 PdfCheck.Locked -> if (password != null) throw PdfPasswordProtectedException(wrongPassword = true)
                 PdfCheck.Unreadable -> Unit
@@ -161,11 +181,10 @@ class PdfImportEngine(
                 for (i in 0 until pageCount) {
                     currentCoroutineContext().ensureActive()
                     if (!hasRoomForNextPage(freeBytes(storage.cameraTempDir), renderedBytes)) break
-                    val tempFile = renderPage(renderer, i)
+                    val (tempFile, preview) = renderPage(renderer, i, createPreview = progress != null)
                     outFiles += tempFile
                     renderedBytes += tempFile.length()
                     if (progress != null) {
-                        val preview = storage.writeProgressPreview(tempFile)
                         progress.onProgress(ImportProgress(i, pageCount, ImportStage.RENDERING_PDF, preview))
                     }
                 }
@@ -223,25 +242,39 @@ class PdfImportEngine(
     }
 
     /**
-     * Writes an unencrypted copy of every page (vector, unchanged) so PdfRenderer can render it
-     * and exports can reuse its pages. The copy stays inside the app's private storage.
+     * Writes an unencrypted copy of up to [MAX_IMPORT_PAGES] pages (vector, unchanged) so
+     * PdfRenderer can render it and exports can reuse its pages.
      */
-    private fun writeDecryptedCopy(reader: PdfDocumentReader, out: File, title: String): Boolean = runCatching {
-        val pageCount = reader.pages.size
-        if (pageCount <= 0) return@runCatching false
-        val copier = PdfPageCopier(reader)
-        FileOutputStream(out).use { stream ->
-            MinimalPdfWriter.writeMixedPdfStreaming(
-                output = stream,
-                pageCount = pageCount,
-                pageSizing = MinimalPdfWriter.PageSizing.AUTO,
-                title = title
-            ) { idx -> MinimalPdfWriter.PageContent.Vector(copier, idx, 0) }
+    private fun writeDecryptedCopy(
+        reader: PdfDocumentReader,
+        out: File,
+        title: String,
+        checkCancel: () -> Unit
+    ): Boolean {
+        return try {
+            val pageCount = reader.pages.size.coerceAtMost(MAX_IMPORT_PAGES)
+            if (pageCount <= 0) return false
+            if (freeBytes(storage.cameraTempDir) <= MIN_FREE_BYTES_AFTER_IMPORT) return false
+            val copier = PdfPageCopier(reader)
+            FileOutputStream(out).use { stream ->
+                MinimalPdfWriter.writeMixedPdfStreaming(
+                    output = stream,
+                    pageCount = pageCount,
+                    pageSizing = MinimalPdfWriter.PageSizing.AUTO,
+                    title = title
+                ) { idx ->
+                    checkCancel()
+                    MinimalPdfWriter.PageContent.Vector(copier, idx, 0)
+                }
+            }
+            true
+        } catch (ce: CancellationException) {
+            out.delete()
+            throw ce
+        } catch (_: Throwable) {
+            out.delete()
+            false
         }
-        true
-    }.getOrElse {
-        out.delete()
-        false
     }
 
     /** Space the app may still write, counting cached data the system can clear on demand. */
@@ -256,7 +289,7 @@ class PdfImportEngine(
         return dir.usableSpace
     }
 
-    private fun renderPage(renderer: PdfRenderer, index: Int): File {
+    private fun renderPage(renderer: PdfRenderer, index: Int, createPreview: Boolean): Pair<File, String?> {
         val page = renderer.openPage(index)
         try {
             val (w, h) = computeRenderDimensions(page.width, page.height)
@@ -278,7 +311,8 @@ class PdfImportEngine(
                     tempFile.delete()
                     throw IOException("Failed to compress rendered PDF page $index")
                 }
-                return tempFile
+                val preview = if (createPreview) storage.writeProgressPreview(bmp) else null
+                return tempFile to preview
             } finally {
                 bmp.recycle()
             }

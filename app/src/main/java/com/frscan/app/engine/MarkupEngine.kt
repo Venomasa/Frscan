@@ -8,9 +8,14 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** A point in page coordinates normalized to 0..1 (x of width, y of height). */
@@ -77,20 +82,35 @@ object MarkupEngine {
     /** True when a stroke is long enough to keep (a single tap still leaves a dot). */
     fun isUsableArrow(from: NPoint, to: NPoint): Boolean = hypot(to.x - from.x, to.y - from.y) >= 0.02f
 
+    /**
+     * Converts a highlighter color into an opaque pastel tint for [PorterDuff.Mode.MULTIPLY].
+     * Android's MULTIPLY multiplies alpha too (leaving transparent holes on ARGB_8888 bitmaps
+     * that turn muddy/dark on JPEG export), so keeping alpha at 0xFF and lightening RGB towards
+     * white preserves crisp dark text with vibrant translucent-looking highlights.
+     */
+    internal fun highlighterMultiplyColor(argb: Int, strength: Float = 0.55f): Int {
+        val s = strength.coerceIn(0f, 1f)
+        val r = (255 - ((255 - ((argb ushr 16) and 0xFF)) * s).roundToInt()).coerceIn(0, 255)
+        val g = (255 - ((255 - ((argb ushr 8) and 0xFF)) * s).roundToInt()).coerceIn(0, 255)
+        val b = (255 - ((255 - (argb and 0xFF)) * s).roundToInt()).coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
     /** Returns a new bitmap with [markups] painted onto a copy of [source]. */
     fun render(source: Bitmap, markups: List<Markup>, loadSignature: (String) -> Bitmap?): Bitmap {
         val out = source.copy(Bitmap.Config.ARGB_8888, true)
             ?: throw IllegalStateException("Failed to allocate bitmap for markup")
-        try {
-            val loaded = HashMap<String, Bitmap?>()
+        val loaded = HashMap<String, Bitmap?>()
+        return try {
             draw(Canvas(out), out.width.toFloat(), out.height.toFloat(), markups) { path ->
                 loaded.getOrPut(path) { loadSignature(path) }
             }
-            loaded.values.forEach { it?.recycle() }
-            return out
+            out
         } catch (t: Throwable) {
             out.recycle()
             throw t
+        } finally {
+            loaded.values.forEach { if (it != null && !it.isRecycled) it.recycle() }
         }
     }
 
@@ -105,7 +125,7 @@ object MarkupEngine {
             when (m) {
                 is Markup.Ink -> {
                     if (m.points.isEmpty()) continue
-                    stroke.color = if (m.highlighter) (m.argb and 0x00FFFFFF) or 0x80000000.toInt() else m.argb
+                    stroke.color = if (m.highlighter) highlighterMultiplyColor(m.argb) else m.argb
                     stroke.strokeWidth = (m.widthFraction * width).coerceAtLeast(1f)
                     stroke.strokeCap = if (m.highlighter) Paint.Cap.SQUARE else Paint.Cap.ROUND
                     stroke.xfermode = if (m.highlighter) PorterDuffXfermode(PorterDuff.Mode.MULTIPLY) else null
@@ -141,21 +161,35 @@ object MarkupEngine {
                     val ty = m.to.y * height
                     canvas.drawLine(fx, fy, tx, ty, stroke)
                     val head = arrowHead(fx, fy, tx, ty, headLength = stroke.strokeWidth * 4.5f + width * 0.01f)
-                    canvas.drawLine(tx, ty, head[0], head[1], stroke)
-                    canvas.drawLine(tx, ty, head[2], head[3], stroke)
+                    val headPath = Path().apply {
+                        moveTo(head[0], head[1])
+                        lineTo(tx, ty)
+                        lineTo(head[2], head[3])
+                    }
+                    canvas.drawPath(headPath, stroke)
                 }
                 is Markup.Note -> {
-                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = m.argb
                         textSize = (m.sizeFraction * width).coerceAtLeast(6f)
                         isFakeBoldText = false
                     }
-                    val lineHeight = paint.fontSpacing
-                    var baseline = m.anchor.y * height - paint.ascent()
-                    for (line in m.text.split('\n')) {
-                        canvas.drawText(line, m.anchor.x * width, baseline, paint)
-                        baseline += lineHeight
-                    }
+                    val margin = (width * 0.02f).coerceAtLeast(4f)
+                    val minBoxW = (width * 0.25f).coerceAtLeast(32f)
+                    val anchorX = (m.anchor.x * width).coerceIn(margin, (width - margin).coerceAtLeast(margin))
+                    val anchorY = (m.anchor.y * height).coerceIn(margin, (height - margin).coerceAtLeast(margin))
+                    val availW = (width - anchorX - margin).coerceAtLeast(minBoxW).coerceAtMost((width - 2 * margin).coerceAtLeast(1f))
+                    val drawX = min(anchorX, (width - margin - availW).coerceAtLeast(margin))
+                    val layout = StaticLayout.Builder
+                        .obtain(m.text, 0, m.text.length, textPaint, availW.roundToInt().coerceAtLeast(1))
+                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                        .setIncludePad(false)
+                        .build()
+                    val clampedY = anchorY.coerceAtMost((height - margin - layout.height).coerceAtLeast(margin))
+                    canvas.save()
+                    canvas.translate(drawX, clampedY)
+                    layout.draw(canvas)
+                    canvas.restore()
                 }
                 is Markup.Signature -> {
                     val bmp = signature(m.path) ?: continue
@@ -185,9 +219,11 @@ object MarkupEngine {
         val pxH = ((maxY - minY) * padHeight).coerceAtLeast(1f)
         val strokeWidth = outWidth * 0.012f
         val margin = strokeWidth * 2f
-        val scale = (outWidth - 2 * margin) / pxW
-        val outHeight = (pxH * scale + 2 * margin).toInt().coerceIn(16, outWidth * 2)
-        val bmp = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
+        val maxOutHeight = outWidth * 2
+        val scale = min((outWidth - 2 * margin) / pxW, (maxOutHeight - 2 * margin) / pxH)
+        val actualWidth = (pxW * scale + 2 * margin).roundToInt().coerceIn(16, outWidth)
+        val actualHeight = (pxH * scale + 2 * margin).roundToInt().coerceIn(16, maxOutHeight)
+        val bmp = Bitmap.createBitmap(actualWidth, actualHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE

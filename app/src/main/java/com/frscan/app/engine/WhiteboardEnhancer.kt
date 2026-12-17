@@ -40,8 +40,10 @@ object WhiteboardEnhancer {
         require(small.size >= n && n > 0)
         fun channel(shift: Int): FloatArray {
             val c = FloatArray(n) { ((small[it] ushr shift) and 0xFF).toFloat() }
-            // Strokes are darker than the board: the local maximum ignores them, the blur smooths
-            val env = blur(blur(dilate(dilate(c, gridW, gridH), gridW, gridH), gridW, gridH), gridW, gridH)
+            // Morphological closing (dilate -> erode) removes thin dark marker strokes while
+            // suppressing specular lamp-glare spikes from spreading dark halos onto adjacent board.
+            val closed = erode(dilate(dilate(c, gridW, gridH), gridW, gridH), gridW, gridH)
+            val env = blur(blur(closed, gridW, gridH), gridW, gridH)
             for (i in env.indices) env[i] = env[i].coerceAtLeast(24f)
             return env
         }
@@ -49,41 +51,64 @@ object WhiteboardEnhancer {
     }
 
     /** Cleans one row ([y] of [height]) of ARGB pixels in place. */
-    fun enhanceRow(row: IntArray, y: Int, width: Int, height: Int, light: BoardLight) {
+    fun enhanceRow(
+        row: IntArray,
+        y: Int,
+        width: Int,
+        height: Int,
+        light: BoardLight,
+        offset: Int = 0,
+        rowR: FloatArray = FloatArray(light.gridW),
+        rowG: FloatArray = FloatArray(light.gridW),
+        rowB: FloatArray = FloatArray(light.gridW)
+    ) {
         val gw = light.gridW
         val gh = light.gridH
         val fy = ((y + 0.5f) * gh / height - 0.5f).coerceIn(0f, gh - 1f)
         val y0 = fy.toInt()
         val y1 = min(gh - 1, y0 + 1)
         val wy = fy - y0
+        val r0 = y0 * gw
+        val r1 = y1 * gw
+        for (gx in 0 until gw) {
+            val lr0 = light.r[r0 + gx]
+            val lg0 = light.g[r0 + gx]
+            val lb0 = light.b[r0 + gx]
+            rowR[gx] = lr0 + (light.r[r1 + gx] - lr0) * wy
+            rowG[gx] = lg0 + (light.g[r1 + gx] - lg0) * wy
+            rowB[gx] = lb0 + (light.b[r1 + gx] - lb0) * wy
+        }
         val xs = gw.toFloat() / width
         for (x in 0 until width) {
             val fx = ((x + 0.5f) * xs - 0.5f).coerceIn(0f, gw - 1f)
             val x0 = fx.toInt()
             val x1 = min(gw - 1, x0 + 1)
             val wx = fx - x0
-            fun level(v: FloatArray): Float {
-                val top = v[y0 * gw + x0] + (v[y0 * gw + x1] - v[y0 * gw + x0]) * wx
-                val bot = v[y1 * gw + x0] + (v[y1 * gw + x1] - v[y1 * gw + x0]) * wx
-                return top + (bot - top) * wy
-            }
-            val c = row[x]
-            val qr = (((c ushr 16) and 0xFF) / level(light.r)).coerceIn(0f, 1.2f)
-            val qg = (((c ushr 8) and 0xFF) / level(light.g)).coerceIn(0f, 1.2f)
-            val qb = ((c and 0xFF) / level(light.b)).coerceIn(0f, 1.2f)
-            row[x] = (c and ALPHA) or clean(qr, qg, qb)
+            val lr = rowR[x0] + (rowR[x1] - rowR[x0]) * wx
+            val lg = rowG[x0] + (rowG[x1] - rowG[x0]) * wx
+            val lb = rowB[x0] + (rowB[x1] - rowB[x0]) * wx
+            val c = row[offset + x]
+            val qr = (((c ushr 16) and 0xFF) / lr).coerceIn(0f, 1.2f)
+            val qg = (((c ushr 8) and 0xFF) / lg).coerceIn(0f, 1.2f)
+            val qb = ((c and 0xFF) / lb).coerceIn(0f, 1.2f)
+            row[offset + x] = (c and ALPHA) or clean(qr, qg, qb)
         }
     }
 
     /** RGB (no alpha) for a pixel whose channels are [qr], [qg], [qb] times the board level. */
     internal fun clean(qr: Float, qg: Float, qb: Float): Int {
         val l = 0.299f * qr + 0.587f * qg + 0.114f * qb
-        val s = smooth(WHITE_FROM, STROKE_FROM, l)
+        // Account for chroma so bright colored dry-erase markers (green/cyan/yellow) stay vivid
+        val cMax = max(qr, max(qg, qb))
+        val cMin = min(qr, min(qg, qb))
+        val chroma = cMax - cMin
+        val effectiveL = min(l, 1f - 1.15f * chroma)
+        val s = smooth(WHITE_FROM, STROKE_FROM, effectiveL)
         if (s <= 0f) return 0xFFFFFF
-        // Stroke colour: darker, then more colourful around its own brightness
-        val dr = deepen(qr)
-        val dg = deepen(qg)
-        val db = deepen(qb)
+        // Stroke colour: darker (via precomputed LUT), then more colourful around its own brightness
+        val dr = deepenLut(qr)
+        val dg = deepenLut(qg)
+        val db = deepenLut(qb)
         val dl = 0.299f * dr + 0.587f * dg + 0.114f * db
         val sr = (dl + (dr - dl) * STROKE_SATURATION).coerceIn(0f, 1f)
         val sg = (dl + (dg - dl) * STROKE_SATURATION).coerceIn(0f, 1f)
@@ -94,7 +119,16 @@ object WhiteboardEnhancer {
         return (r shl 16) or (g shl 8) or b
     }
 
-    private fun deepen(q: Float): Float = ((q - 0.12f) / 0.78f).coerceIn(0f, 1f).pow(1.5f)
+    private const val DEEPEN_LUT_SIZE = 1024
+    private val DEEPEN_LUT = FloatArray(DEEPEN_LUT_SIZE + 1) { i ->
+        val q = i.toFloat() * 1.2f / DEEPEN_LUT_SIZE
+        ((q - 0.12f) / 0.78f).coerceIn(0f, 1f).pow(1.5f)
+    }
+
+    private fun deepenLut(q: Float): Float {
+        val idx = (q * (DEEPEN_LUT_SIZE / 1.2f)).toInt().coerceIn(0, DEEPEN_LUT_SIZE)
+        return DEEPEN_LUT[idx]
+    }
 
     private const val ALPHA = 0xFF shl 24
 
@@ -111,6 +145,19 @@ object WhiteboardEnhancer {
             for (dy in -1..1) {
                 val yy = (y + dy).coerceIn(0, h - 1) * w
                 for (dx in -1..1) m = max(m, src[yy + (x + dx).coerceIn(0, w - 1)])
+            }
+            out[y * w + x] = m
+        }
+        return out
+    }
+
+    private fun erode(src: FloatArray, w: Int, h: Int): FloatArray {
+        val out = FloatArray(src.size)
+        for (y in 0 until h) for (x in 0 until w) {
+            var m = Float.POSITIVE_INFINITY
+            for (dy in -1..1) {
+                val yy = (y + dy).coerceIn(0, h - 1) * w
+                for (dx in -1..1) m = min(m, src[yy + (x + dx).coerceIn(0, w - 1)])
             }
             out[y * w + x] = m
         }

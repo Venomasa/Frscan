@@ -20,7 +20,7 @@ data class PickRequest(val acceptsPdf: Boolean, val acceptsJpeg: Boolean, val al
 
     companion object {
         private fun matches(pattern: String, mime: String): Boolean {
-            val p = pattern.trim().lowercase()
+            val p = pattern.substringBefore(';').trim().lowercase()
             if (p == "*/*" || p == "*") return true
             val (pt, ps) = p.split('/', limit = 2).let { it[0] to it.getOrElse(1) { "*" } }
             val (mt, ms) = mime.split('/', limit = 2).let { it[0] to it[1] }

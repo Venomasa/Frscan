@@ -1,9 +1,12 @@
 package com.frscan.app.engine
 
 import java.io.ByteArrayOutputStream
+import java.text.Bidi
+import java.text.Normalizer
 import java.util.Locale
 import java.util.zip.Deflater
 import java.util.zip.DeflaterOutputStream
+import kotlin.math.abs
 import kotlin.math.max
 
 /** A recognised word; the box is normalised to the page image (0..1, y down). */
@@ -53,13 +56,76 @@ data class PageText(val lines: List<TextLine>, val turned180: Boolean = false) {
             val top = line.words.minOf { it.y0 }
             if (sb.isNotEmpty()) {
                 val gap = top - prevBottom
-                val spaced = typical <= 0f || prevBottom.isNaN() || gap > typical * 0.75f
+                // Positive gap = paragraph break; strongly negative gap = jump to next column
+                val spaced = typical <= 0f || prevBottom.isNaN() || gap > typical * 0.75f || gap < -typical
                 sb.append(if (line.paragraphStart && spaced) "\n\n" else "\n")
             }
             sb.append(text)
             prevBottom = line.words.maxOf { it.y1 }
         }
         return sb.toString()
+    }
+
+    /**
+     * Extracts words into tab-separated columns (TSV) by clustering rows on Y-center and splitting
+     * columns on horizontal gaps wider than normal word spacing. Ideal for receipts and tables.
+     */
+    fun toTableTsv(): String {
+        val allWords = lines.flatMap { it.words }.filter { it.text.isNotBlank() && it.x1 > it.x0 && it.y1 > it.y0 }
+        if (allWords.isEmpty()) return ""
+        val heights = allWords.map { it.y1 - it.y0 }.sorted()
+        val medianH = heights[heights.size / 2].coerceAtLeast(1e-4f)
+        val rowTol = medianH * 0.55f
+        val colGap = medianH * 1.4f
+
+        val sortedY = allWords.sortedBy { (it.y0 + it.y1) * 0.5f }
+        val rows = ArrayList<MutableList<TextWord>>()
+        val rowCenters = ArrayList<Float>()
+        for (w in sortedY) {
+            val cy = (w.y0 + w.y1) * 0.5f
+            if (rows.isEmpty() || abs(cy - rowCenters.last()) > rowTol) {
+                rows += mutableListOf(w)
+                rowCenters += cy
+            } else {
+                val cur = rows.last()
+                cur += w
+                rowCenters[rowCenters.lastIndex] = cur.map { (it.y0 + it.y1) * 0.5f }.average().toFloat()
+            }
+        }
+
+        val sb = StringBuilder()
+        for ((rIdx, row) in rows.withIndex()) {
+            if (rIdx > 0) sb.append('\n')
+            val rtlCount = row.count { w -> w.text.any { PdfTextLayer.isRightToLeft(it) } }
+            val isRtlRow = rtlCount > row.size / 2
+            val ordered = if (isRtlRow) row.sortedByDescending { it.x1 } else row.sortedBy { it.x0 }
+            val cells = ArrayList<StringBuilder>()
+            var prevEdge = Float.NaN
+            for (w in ordered) {
+                val gap = if (prevEdge.isNaN()) {
+                    0f
+                } else if (isRtlRow) {
+                    prevEdge - w.x1
+                } else {
+                    w.x0 - prevEdge
+                }
+                if (cells.isEmpty() || gap > colGap) {
+                    cells += StringBuilder(w.text)
+                } else {
+                    cells.last().append(' ').append(w.text)
+                }
+                prevEdge = if (isRtlRow) w.x0 else w.x1
+            }
+            sb.append(cells.joinToString("\t") { it.toString() })
+        }
+        return sb.toString()
+    }
+
+    /** True when the page has at least two multi-column rows suitable for copying as a table. */
+    fun looksTabular(): Boolean {
+        val tsv = toTableTsv()
+        if (tsv.isEmpty()) return false
+        return tsv.lineSequence().count { '\t' in it } >= 2
     }
 }
 
@@ -79,25 +145,31 @@ object PageTextCleaner {
 
     private val invisible = Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\u061C\\uFEFF]")
 
-    private fun isArabic(c: Char) = c in '\u0600'..'\u06FF' || c in '\u0750'..'\u077F' || c in '\uFB50'..'\uFDFF' || c in '\uFE70'..'\uFEFF'
+    private fun isArabicPresentation(c: Char) = c in '\uFB50'..'\uFDFF' || c in '\uFE70'..'\uFEFF'
+    private fun isArabicLetter(c: Char) = c.isLetter() && (c in '\u0600'..'\u06FF' || c in '\u0750'..'\u077F' || isArabicPresentation(c))
     private fun isLatin(c: Char) = (c in 'a'..'z') || (c in 'A'..'Z')
 
     fun clean(text: PageText): PageText {
         val stripped = text.lines.map { line ->
             line.copy(words = line.words.mapNotNull { w ->
-                val t = w.text.replace(invisible, "").trim()
-                if (t.isEmpty()) null else w.copy(text = t)
+                val raw = w.text.replace(invisible, "").trim()
+                val normalized = if (raw.any(::isArabicPresentation)) {
+                    Normalizer.normalize(raw, Normalizer.Form.NFKC).trim()
+                } else {
+                    raw
+                }
+                if (normalized.isEmpty()) null else w.copy(text = normalized)
             })
         }
         val all = stripped.flatMap { it.words }
-        val arabic = all.count { w -> w.text.any(::isArabic) }
-        val latin = all.count { w -> w.text.any(::isLatin) && w.text.none(::isArabic) }
+        val arabic = all.count { w -> w.text.any(::isArabicLetter) }
+        val latin = all.count { w -> w.text.any(::isLatin) && w.text.none(::isArabicLetter) }
         val arabicPage = arabic + latin > 0 && arabic >= (arabic + latin) * ARABIC_PAGE_SHARE
         val kept = if (!arabicPage) stripped else stripped.map { line ->
             line.copy(words = line.words.filter { w ->
                 val t = w.text
                 when {
-                    t.any(::isArabic) -> true
+                    t.any(::isArabicLetter) -> true
                     t.any(::isLatin) -> w.confidence >= LATIN_ON_ARABIC_MIN
                     t.any { it.isDigit() } && t.none { it.isLetter() } -> w.confidence >= DIGITS_ON_ARABIC_MIN
                     else -> true
@@ -310,37 +382,82 @@ object PdfTextLayer {
     /**
      * Content-stream operators drawing [text] invisibly over an image drawn at
      * ([drawX], [drawY]) with size [drawW] x [drawH] points. Empty when there is no text.
+     *
+     * Uses positive-scale text matrices (`1 0 0 1`) for every word and wraps right-to-left /
+     * bidirectional words in `/Span << /ActualText <FEFF...> >> BDC ... EMC` with visual BiDi
+     * runs so Adobe Acrobat, Chrome/PDFium, and Apple Preview all select, highlight, search,
+     * and copy Arabic and mixed numerals accurately without mirrored selection boxes.
      */
     fun contentOps(text: PageText, drawX: Float, drawY: Float, drawW: Float, drawH: Float): String {
         if (text.isEmpty) return ""
+        val turned = text.turned180
         val sb = StringBuilder("BT\n3 Tr\n")
         // Boxes must sit on the stored image, also for a page that was read turned
         for (line in text.inImageFrame().lines) {
             val words = line.words.filter { it.text.isNotBlank() && it.x1 > it.x0 && it.y1 > it.y0 }
             for ((i, w) in words.withIndex()) {
-                // A trailing space keeps words apart when the text is copied
-                val chars = if (i < words.lastIndex) w.text + " " else w.text
+                val hasTrailingSpace = i < words.lastIndex
                 val width = (w.x1 - w.x0) * drawW
                 val size = max(1f, (w.y1 - w.y0) * drawH)
-                val natural = chars.length * ADVANCE / 1000f * size
+                val natural = w.text.length.coerceAtLeast(1) * ADVANCE / 1000f * size
                 val scale = (100f * width / natural).coerceIn(1f, 10_000f)
-                // Baseline a little above the box bottom, where descenders end
-                val y = drawY + (1f - w.y1) * drawH + size * 0.18f
-                // Right-to-left words advance leftwards from the box's right edge, like shaped
-                // Arabic in other PDFs, so readers put the characters back in reading order
                 val rtl = w.text.any { isRightToLeft(it) }
-                val x = drawX + (if (rtl) w.x1 else w.x0) * drawW
+                // Baseline a little above the box bottom (or below top when stored upside down)
+                val y = if (turned) {
+                    drawY + (1f - w.y0) * drawH - size * 0.18f
+                } else {
+                    drawY + (1f - w.y1) * drawH + size * 0.18f
+                }
+                val x = drawX + (if (turned) w.x1 else w.x0) * drawW
+                val m = if (turned) -1 else 1
                 sb.append(
                     String.format(
-                        Locale.US, "%s %.2f Tf\n%.2f Tz\n%d 0 0 1 %.2f %.2f Tm\n<",
-                        FONT_NAME, size, scale, if (rtl) -1 else 1, x, y
+                        Locale.US, "%s %.2f Tf\n%.2f Tz\n%d 0 0 %d %.2f %.2f Tm\n",
+                        FONT_NAME, size, scale, m, m, x, y
                     )
                 )
-                for (ch in chars) sb.append(String.format(Locale.US, "%04X", ch.code))
-                sb.append("> Tj\n")
+                if (rtl) {
+                    val logical = if (hasTrailingSpace) w.text + " " else w.text
+                    sb.append("/Span << /ActualText <FEFF")
+                    appendUtf16Hex(sb, logical)
+                    sb.append("> >> BDC\n<")
+                    appendUtf16Hex(sb, toVisualLtr(w.text))
+                    sb.append("> Tj\nEMC\n")
+                } else {
+                    val emit = if (hasTrailingSpace) w.text + " " else w.text
+                    sb.append('<')
+                    appendUtf16Hex(sb, emit)
+                    sb.append("> Tj\n")
+                }
             }
         }
         sb.append("ET\n")
+        return sb.toString()
+    }
+
+    private fun appendUtf16Hex(sb: StringBuilder, text: String) {
+        for (ch in text) sb.append(String.format(Locale.US, "%04X", ch.code))
+    }
+
+    /** Reorders a BiDi word into visual left-to-right order so positive-scale glyphs align with its box. */
+    internal fun toVisualLtr(text: String): String {
+        val bidi = Bidi(text, Bidi.DIRECTION_DEFAULT_RIGHT_TO_LEFT)
+        val count = bidi.runCount
+        if (count <= 0) return text
+        val levels = ByteArray(count) { bidi.getRunLevel(it).toByte() }
+        val indices = Array(count) { it }
+        Bidi.reorderVisually(levels, 0, indices, 0, count)
+        val sb = StringBuilder(text.length)
+        for (runIdx in indices) {
+            val start = bidi.getRunStart(runIdx)
+            val limit = bidi.getRunLimit(runIdx)
+            val slice = text.substring(start, limit)
+            if (bidi.getRunLevel(runIdx) % 2 == 1) {
+                sb.append(slice.reversed())
+            } else {
+                sb.append(slice)
+            }
+        }
         return sb.toString()
     }
 
@@ -391,26 +508,36 @@ object PdfTextLayer {
         )
     }
 
-    /** CMap giving every 2-byte code back as the same UTF-16 code unit. */
+    /** CMap giving every valid BMP UTF-16 code unit back unchanged (excluding 0x0000, surrogates D800-DFFF, and FFFE-FFFF). */
     internal fun toUnicodeCMap(): String {
+        val ranges = ArrayList<String>(248)
+        ranges += "<0001> <00FF> <0001>"
+        for (hi in 1 until 0xD8) {
+            val h = String.format(Locale.US, "%02X", hi)
+            ranges += "<${h}00> <${h}FF> <${h}00>"
+        }
+        for (hi in 0xE0 until 0xFF) {
+            val h = String.format(Locale.US, "%02X", hi)
+            ranges += "<${h}00> <${h}FF> <${h}00>"
+        }
+        ranges += "<FF00> <FFFD> <FF00>"
+
         val sb = StringBuilder()
         sb.append("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n")
         sb.append("/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n")
         sb.append("/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n")
         sb.append("1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n")
-        // A bfrange may only vary in its last byte: one range per high byte, at most 100 per block
-        for (block in 0 until 256 step 100) {
-            val end = minOf(256, block + 100)
+        for (block in ranges.indices step 100) {
+            val end = minOf(ranges.size, block + 100)
             sb.append(end - block).append(" beginbfrange\n")
-            for (hi in block until end) {
-                val h = String.format(Locale.US, "%02X", hi)
-                sb.append("<${h}00> <${h}FF> <${h}00>\n")
-            }
+            for (i in block until end) sb.append(ranges[i]).append('\n')
             sb.append("endbfrange\n")
         }
         sb.append("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n")
         return sb.toString()
     }
+
+    internal fun deflateBytes(data: ByteArray): ByteArray = deflate(data)
 
     private fun deflate(data: ByteArray): ByteArray {
         val out = ByteArrayOutputStream(data.size / 8 + 64)
@@ -418,17 +545,44 @@ object PdfTextLayer {
         return out.toByteArray()
     }
 
-    /** A minimal TrueType font with two empty glyphs, 500 units wide on a 1000-unit em. */
+    /**
+     * A minimal TrueType font with two empty glyphs (500 units wide on a 1000-unit em), valid
+     * non-empty `glyf` table, `OS/2` metrics, and full `name` records (IDs 1, 2, 4, 6) so
+     * strict parsers including Apple CoreText / Preview and Adobe Preflight accept it cleanly.
+     */
     internal fun glyphlessFont(): ByteArray {
         val name = "GlyphLessFont"
+        val subfamily = "Regular"
         val tables = sortedMapOf<String, ByteArray>()
+        tables["OS/2"] = be {
+            u16(3) // version 3
+            u16(ADVANCE) // xAvgCharWidth
+            u16(400) // usWeightClass (Normal)
+            u16(5) // usWidthClass (Medium)
+            u16(0) // fsType (Installable)
+            u16(500); u16(500); u16(0); u16(140) // ySubscript*
+            u16(500); u16(500); u16(0); u16(480) // ySuperscript*
+            u16(50); u16(300) // yStrikeoutSize, Position
+            u16(0) // sFamilyClass
+            repeat(5) { u16(0) } // panose (10 bytes)
+            repeat(4) { u32(0) } // ulUnicodeRange1..4
+            u32(0x46525343) // achVendID "FRSC"
+            u16(0x0040) // fsSelection (REGULAR)
+            u16(0x0020); u16(0xFFFF) // usFirstCharIndex, usLastCharIndex
+            u16(800); u16(-200); u16(0) // sTypoAscender, sTypoDescender, sTypoLineGap
+            u16(800); u16(200) // usWinAscent, usWinDescent
+            u32(1); u32(0) // ulCodePageRange1..2
+            u16(500); u16(800) // sxHeight, sCapHeight
+            u16(0); u16(0x0020); u16(0) // usDefaultChar, usBreakChar, usMaxContext
+        }
         tables["cmap"] = be {
             u16(0); u16(1); u16(3); u16(1); u32(12)
             // Format 4 with only the terminating segment
             u16(4); u16(24); u16(0); u16(2); u16(2); u16(0); u16(0)
             u16(0xFFFF); u16(0); u16(0xFFFF); u16(1); u16(0)
         }
-        tables["glyf"] = ByteArray(0)
+        // Valid 0-contour glyph header (10 bytes + 2-byte alignment = 12 bytes) for .notdef
+        tables["glyf"] = ByteArray(12)
         tables["head"] = be {
             u32(0x00010000); u32(0x00010000); u32(0); u32(0x5F0F3CF5L)
             u16(0x000B); u16(1000)
@@ -442,15 +596,25 @@ object PdfTextLayer {
             u16(0); u16(0); u16(0); u16(0); u16(0); u16(2)
         }
         tables["hmtx"] = be { u16(ADVANCE); u16(0); u16(ADVANCE); u16(0) }
-        tables["loca"] = be { u16(0); u16(0); u16(0) }
+        // Short loca (offsets / 2): glyph 0 = [0..12), glyph 1 = [12..12)
+        tables["loca"] = be { u16(0); u16(6); u16(6) }
         tables["maxp"] = be {
             u32(0x00010000); u16(2)
             repeat(13) { u16(if (it == 4) 2 else 0) } // maxZones = 2
         }
+        val nameRecords = listOf(1 to name, 2 to subfamily, 4 to name, 6 to name)
         tables["name"] = be {
-            u16(0); u16(1); u16(18)
-            u16(3); u16(1); u16(0x409); u16(1); u16(name.length * 2); u16(0)
-            for (ch in name) u16(ch.code)
+            val headerSize = 6 + nameRecords.size * 12
+            u16(0); u16(nameRecords.size); u16(headerSize)
+            var strOff = 0
+            for ((id, str) in nameRecords) {
+                val byteLen = str.length * 2
+                u16(3); u16(1); u16(0x409); u16(id); u16(byteLen); u16(strOff)
+                strOff += byteLen
+            }
+            for ((_, str) in nameRecords) {
+                for (ch in str) u16(ch.code)
+            }
         }
         tables["post"] = be {
             u32(0x00030000); u32(0); u16(-100); u16(50); u32(1)

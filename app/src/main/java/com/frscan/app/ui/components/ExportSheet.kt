@@ -6,7 +6,6 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -49,6 +48,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +58,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.frscan.app.R
 import com.frscan.app.data.db.PageEntity
 import com.frscan.app.data.prefs.PdfPageSize
@@ -100,9 +101,10 @@ fun ExportSheet(
     val scope = rememberCoroutineScope()
     var activeAction by remember { mutableStateOf<ExportAction?>(null) }
     val isWorking = activeAction != null
+    val workingNow by rememberUpdatedState(isWorking)
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
-        confirmValueChange = { !isWorking }
+        confirmValueChange = { !workingNow }
     )
 
     val canToggleCurrentPage = currentPage != null && pages.size > 1
@@ -127,6 +129,9 @@ fun ExportSheet(
             else MinimalPdfWriter.PageSizing.A4
         )
     }
+    var pageMargins by remember { mutableStateOf(MinimalPdfWriter.PageMargins.NONE) }
+    var twoUp by remember { mutableStateOf(false) }
+
     // Documents imported from a PDF default to Original so their vector pages stay sharp.
     var preset by remember {
         mutableStateOf(
@@ -153,27 +158,40 @@ fun ExportSheet(
     var statusText by remember { mutableStateOf<String?>(null) }
     var warningText by remember { mutableStateOf<String?>(null) }
 
+    val canUseTwoUp = format == ExportFormat.PDF && effectivePages.size > 1 && pageSizing != MinimalPdfWriter.PageSizing.AUTO
+
     fun buildOptions(): ExportOptions {
         val customKb = customKbText.toIntOrNull()?.coerceIn(80, 50_000) ?: 800
         return ExportOptions(
             format = format,
             pageSizing = pageSizing,
+            pageMargins = if (format == ExportFormat.PDF) pageMargins else MinimalPdfWriter.PageMargins.NONE,
+            twoUp = canUseTwoUp && twoUp,
             preset = preset,
             customTargetKb = customKb,
             watermarkEnabled = watermarkEnabled,
             watermarkText = watermarkText,
             watermarkOpacity = watermarkOpacity,
             password = lockPassword.takeIf { format == ExportFormat.PDF && lockEnabled && it.isNotEmpty() },
-            searchable = format == ExportFormat.PDF && searchable
+            searchable = format == ExportFormat.PDF && searchable && !(canUseTwoUp && twoUp)
         )
     }
 
-    fun textMissingWarning(result: ExportResult): String? =
-        if (result.textMissingPages > 0) {
-            context.getString(R.string.export_text_missing, result.textMissingPages, result.textPages)
-        } else {
-            null
+    fun combineWarnings(result: ExportResult, sizeStr: String): String? {
+        val parts = ArrayList<String>(2)
+        if (result.targetExceededWarning) {
+            parts += context.getString(R.string.target_exceeded_warning, sizeStr)
         }
+        if (result.textMissingPages > 0) {
+            parts += context.resources.getQuantityString(
+                R.plurals.export_text_missing,
+                result.textMissingPages,
+                result.textMissingPages,
+                result.textPages
+            )
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString("\n")
+    }
 
     /** Runs the export, showing text-reading progress while it lasts. */
     suspend fun runExport(): ExportResult = try {
@@ -207,11 +225,13 @@ fun ExportSheet(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = !exportCurrentPageOnly,
+                        enabled = !isWorking,
                         onClick = { exportCurrentPageOnly = false },
                         label = { Text(stringResource(R.string.export_scope_all, pages.size)) }
                     )
                     FilterChip(
                         selected = exportCurrentPageOnly,
+                        enabled = !isWorking,
                         onClick = { exportCurrentPageOnly = true },
                         label = { Text(stringResource(R.string.export_scope_current, currentPageNumber ?: 1)) }
                     )
@@ -220,69 +240,136 @@ fun ExportSheet(
 
             // Format
             Text(stringResource(R.string.format_label), style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = format == ExportFormat.PDF,
-                    onClick = { format = ExportFormat.PDF },
-                    label = { Text(stringResource(R.string.format_pdf)) }
-                )
-                FilterChip(
-                    selected = format == ExportFormat.JPG,
-                    onClick = { format = ExportFormat.JPG },
-                    label = { Text(stringResource(R.string.format_jpg)) }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    ExportFormat.PDF to R.string.format_pdf,
+                    ExportFormat.JPG to R.string.format_jpg,
+                    ExportFormat.PNG to R.string.format_png,
+                    ExportFormat.ZIP to R.string.format_zip
+                ).forEach { (fmt, labelRes) ->
+                    FilterChip(
+                        selected = format == fmt,
+                        enabled = !isWorking,
+                        onClick = { format = fmt },
+                        label = { Text(stringResource(labelRes)) }
+                    )
+                }
+            }
+            if (format == ExportFormat.PNG || format == ExportFormat.ZIP) {
+                Text(
+                    text = stringResource(if (format == ExportFormat.PNG) R.string.export_png_subtitle else R.string.export_zip_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             if (format == ExportFormat.PDF) {
                 Text(stringResource(R.string.page_size_label), style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = pageSizing == MinimalPdfWriter.PageSizing.A4,
-                        onClick = { pageSizing = MinimalPdfWriter.PageSizing.A4 },
-                        label = { Text(stringResource(R.string.size_a4)) }
-                    )
-                    FilterChip(
-                        selected = pageSizing == MinimalPdfWriter.PageSizing.AUTO,
-                        onClick = { pageSizing = MinimalPdfWriter.PageSizing.AUTO },
-                        label = { Text(stringResource(R.string.size_auto)) }
-                    )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        MinimalPdfWriter.PageSizing.A4 to R.string.size_a4,
+                        MinimalPdfWriter.PageSizing.AUTO to R.string.size_auto,
+                        MinimalPdfWriter.PageSizing.LETTER to R.string.page_size_letter,
+                        MinimalPdfWriter.PageSizing.LEGAL to R.string.page_size_legal,
+                        MinimalPdfWriter.PageSizing.A5 to R.string.page_size_a5
+                    ).forEach { (sizing, labelRes) ->
+                        FilterChip(
+                            selected = pageSizing == sizing,
+                            enabled = !isWorking,
+                            onClick = { pageSizing = sizing },
+                            label = { Text(stringResource(labelRes)) }
+                        )
+                    }
+                }
+
+                if (pageSizing != MinimalPdfWriter.PageSizing.AUTO) {
+                    Text(stringResource(R.string.export_margins), style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            MinimalPdfWriter.PageMargins.NONE to R.string.margin_none,
+                            MinimalPdfWriter.PageMargins.NARROW to R.string.margin_narrow,
+                            MinimalPdfWriter.PageMargins.STANDARD to R.string.margin_standard
+                        ).forEach { (margin, labelRes) ->
+                            FilterChip(
+                                selected = pageMargins == margin,
+                                enabled = !isWorking,
+                                onClick = { pageMargins = margin },
+                                label = { Text(stringResource(labelRes)) }
+                            )
+                        }
+                    }
+                }
+
+                if (canUseTwoUp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = stringResource(R.string.export_two_up),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = stringResource(R.string.export_two_up_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = twoUp,
+                            enabled = !isWorking,
+                            onCheckedChange = { twoUp = it }
+                        )
+                    }
                 }
             }
 
-            // Quality / Size Presets
-            Text(stringResource(R.string.quality_size_label), style = MaterialTheme.typography.labelLarge)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val items = listOf(
-                    CompressionPreset.ORIGINAL to R.string.preset_original,
-                    CompressionPreset.BALANCED to R.string.preset_balanced,
-                    CompressionPreset.UNDER_500KB to R.string.preset_under_500kb,
-                    CompressionPreset.UNDER_1MB to R.string.preset_under_1mb,
-                    CompressionPreset.UNDER_2MB to R.string.preset_under_2mb,
-                    CompressionPreset.CUSTOM_KB to R.string.preset_custom
-                )
-                items.forEach { (itemPreset, labelRes) ->
-                    FilterChip(
-                        selected = preset == itemPreset,
-                        onClick = { preset = itemPreset },
-                        label = { Text(stringResource(labelRes)) }
+            // Quality / Size Presets (PNG is always lossless)
+            if (format != ExportFormat.PNG) {
+                Text(stringResource(R.string.quality_size_label), style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val items = listOf(
+                        CompressionPreset.ORIGINAL to R.string.preset_original,
+                        CompressionPreset.BALANCED to R.string.preset_balanced,
+                        CompressionPreset.UNDER_500KB to R.string.preset_under_500kb,
+                        CompressionPreset.UNDER_1MB to R.string.preset_under_1mb,
+                        CompressionPreset.UNDER_2MB to R.string.preset_under_2mb,
+                        CompressionPreset.CUSTOM_KB to R.string.preset_custom
+                    )
+                    items.forEach { (itemPreset, labelRes) ->
+                        FilterChip(
+                            selected = preset == itemPreset,
+                            enabled = !isWorking,
+                            onClick = { preset = itemPreset },
+                            label = { Text(stringResource(labelRes)) }
+                        )
+                    }
+                }
+
+                if (preset == CompressionPreset.CUSTOM_KB) {
+                    OutlinedTextField(
+                        value = customKbText,
+                        enabled = !isWorking,
+                        onValueChange = { input ->
+                            customKbText = input.filter { it.isDigit() }.take(5)
+                        },
+                        label = { Text(stringResource(R.string.custom_kb_hint)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-            }
-
-            if (preset == CompressionPreset.CUSTOM_KB) {
-                OutlinedTextField(
-                    value = customKbText,
-                    onValueChange = { input ->
-                        customKbText = input.filter { it.isDigit() }.take(5)
-                    },
-                    label = { Text(stringResource(R.string.custom_kb_hint)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
 
             HorizontalDivider()
@@ -306,6 +393,7 @@ fun ExportSheet(
                 }
                 Switch(
                     checked = watermarkEnabled,
+                    enabled = !isWorking,
                     onCheckedChange = { watermarkEnabled = it }
                 )
             }
@@ -313,6 +401,7 @@ fun ExportSheet(
             if (watermarkEnabled) {
                 OutlinedTextField(
                     value = watermarkText,
+                    enabled = !isWorking,
                     onValueChange = { watermarkText = it.take(80) },
                     label = { Text(stringResource(R.string.watermark_text_label)) },
                     singleLine = true,
@@ -320,10 +409,12 @@ fun ExportSheet(
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SuggestionChip(
+                        enabled = !isWorking,
                         onClick = { watermarkText = bankPreset },
                         label = { Text(bankPreset) }
                     )
                     SuggestionChip(
+                        enabled = !isWorking,
                         onClick = { watermarkText = verifyPreset },
                         label = { Text(verifyPreset) }
                     )
@@ -338,6 +429,7 @@ fun ExportSheet(
                 )
                 Slider(
                     value = watermarkOpacity,
+                    enabled = !isWorking,
                     onValueChange = { watermarkOpacity = it },
                     valueRange = 0.12f..0.45f
                 )
@@ -363,12 +455,14 @@ fun ExportSheet(
                     }
                     Switch(
                         checked = lockEnabled,
+                        enabled = !isWorking,
                         onCheckedChange = { lockEnabled = it }
                     )
                 }
                 if (lockEnabled) {
                     OutlinedTextField(
                         value = lockPassword,
+                        enabled = !isWorking,
                         onValueChange = { lockPassword = it.take(64) },
                         label = { Text(stringResource(R.string.pdf_password_label)) },
                         singleLine = true,
@@ -394,43 +488,51 @@ fun ExportSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
 
-            if (format == ExportFormat.PDF) {
-                HorizontalDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = stringResource(R.string.export_searchable_title),
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = stringResource(R.string.export_searchable_desc),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                if (!(canUseTwoUp && twoUp)) {
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = stringResource(R.string.export_searchable_title),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = stringResource(R.string.export_searchable_desc),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = searchable,
+                            enabled = !isWorking,
+                            onCheckedChange = { searchable = it }
                         )
                     }
-                    Switch(
-                        checked = searchable,
-                        enabled = !isWorking,
-                        onCheckedChange = { searchable = it }
-                    )
                 }
             }
 
-            textProgress?.let { (done, total) ->
+            // Show Stop/Cancel button for ALL active export modes (including large PDFs/ZIPs/PNGs)
+            if (isWorking) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val tp = textProgress
                     Text(
-                        text = stringResource(R.string.reading_text_progress, minOf(done + 1, total), total),
+                        text = if (tp != null) {
+                            stringResource(R.string.reading_text_progress, minOf(tp.first + 1, tp.second), tp.second)
+                        } else {
+                            stringResource(R.string.exporting)
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { exportJob?.cancel() }) { Text(stringResource(R.string.export_cancel)) }
+                    TextButton(onClick = { exportJob?.cancel() }) {
+                        Text(stringResource(R.string.export_cancel))
+                    }
                 }
             }
 
@@ -469,10 +571,7 @@ fun ExportSheet(
                             withContext(NonCancellable) { exportEngine.discard(result) }
                         }
                         val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
-                        if (result.targetExceededWarning) {
-                            warningText = context.getString(R.string.target_exceeded_warning, sizeStr)
-                        }
-                        textMissingWarning(result)?.let { warningText = it }
+                        warningText = combineWarnings(result, sizeStr)
                         if (saved.isNotEmpty()) {
                             val savedMsg = if (saveFolderUri != null) {
                                 context.resources.getQuantityString(
@@ -559,10 +658,7 @@ fun ExportSheet(
                                 val result = runExport()
                                 val sizeStr = PdfExportEngine.formatBytes(result.totalBytes)
                                 statusText = context.getString(R.string.export_ready_size, sizeStr)
-                                if (result.targetExceededWarning) {
-                                    warningText = context.getString(R.string.target_exceeded_warning, sizeStr)
-                                }
-                                textMissingWarning(result)?.let { warningText = it }
+                                warningText = combineWarnings(result, sizeStr)
                                 val shareIntent = exportEngine.buildShareIntent(
                                     result,
                                     context.getString(R.string.export_share)

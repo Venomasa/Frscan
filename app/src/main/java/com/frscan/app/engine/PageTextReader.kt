@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import com.googlecode.tesseract.android.TessBaseAPI
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -13,6 +14,7 @@ import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -34,11 +36,16 @@ class PageTextReader(private val context: Context) {
     }
 
     private val cacheDir: File get() = File(context.cacheDir, CACHE_DIR).apply { mkdirs() }
+    /** Deduplicates concurrent single-page reads for the exact same (imagePath, version). */
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<PageText?>>()
 
-    private fun cacheFile(imagePath: String, version: Long): File {
+    private fun cacheKey(imagePath: String, version: Long): String {
         val digest = MessageDigest.getInstance("SHA-1").digest("$imagePath|$version".toByteArray())
-        return File(cacheDir, digest.joinToString("") { "%02x".format(it) } + ".txt")
+        return digest.joinToString("") { "%02x".format(it) }
     }
+
+    private fun cacheFile(imagePath: String, version: Long): File =
+        File(cacheDir, cacheKey(imagePath, version) + ".txt")
 
     /** The cached text of [imagePath] at [version], or null when it has not been read yet. */
     fun cached(imagePath: String, version: Long): PageText? = runCatching {
@@ -46,16 +53,35 @@ class PageTextReader(private val context: Context) {
         if (f.isFile) PageTextCodec.decode(f.readText()) else null
     }.getOrNull()
 
+    /** Deletes the cached OCR plaintext for a specific page version (e.g. on page delete or redaction). */
+    fun deleteCacheEntry(imagePath: String, version: Long) {
+        runCatching { cacheFile(imagePath, version).delete() }
+    }
+
+    /** Purges all cached OCR plaintext files (called on redaction and Settings -> Clear Cache). */
+    fun clearCache() {
+        runCatching {
+            val dir = File(context.cacheDir, CACHE_DIR)
+            if (dir.exists()) dir.listFiles()?.forEach { it.deleteRecursively() }
+        }
+    }
+
     /**
-     * Reads one page in the background. Cancelling the caller stops the recognition early
-     * instead of letting it run on unseen.
+     * Reads one page in the background. Concurrent callers for the same page/version share one
+     * recognition pass. Cancelling the sole caller stops native Tesseract early.
      */
     suspend fun readOnce(imagePath: String, version: Long): PageText? {
         return withContext(Dispatchers.IO) {
             cached(imagePath, version)?.let { return@withContext it }
+            val key = cacheKey(imagePath, version)
+            val created = CompletableDeferred<PageText?>()
+            val existing = inFlight.putIfAbsent(key, created)
+            if (existing != null) {
+                return@withContext existing.await()
+            }
             val session = openSession()
             try {
-                coroutineScope {
+                val result = coroutineScope {
                     val work = async { session.read(imagePath, version) }
                     try {
                         work.await()
@@ -64,7 +90,13 @@ class PageTextReader(private val context: Context) {
                         throw e
                     }
                 }
+                created.complete(result)
+                result
+            } catch (t: Throwable) {
+                created.completeExceptionally(t)
+                throw t
             } finally {
+                inFlight.remove(key, created)
                 session.close()
             }
         }
@@ -80,7 +112,10 @@ class PageTextReader(private val context: Context) {
     }
 
     inner class Session : Closeable {
+        /** Protects native TessBaseAPI pointer lifecycle between stop() and close() to prevent SIGSEGV. */
+        private val apiLock = Any()
         private var api: TessBaseAPI? = null
+        private var closed = false
         private var failed = false
         @Volatile
         private var stopped = false
@@ -92,31 +127,44 @@ class PageTextReader(private val context: Context) {
         @Synchronized
         fun read(imagePath: String, version: Long): PageText? {
             cached(imagePath, version)?.let { return it }
-            if (stopped) return null
+            if (stopped || closed) return null
             val engine = engine() ?: return null
+            if (stopped || closed) return null
             val bitmap = decode(imagePath) ?: return null
             var turned: Bitmap? = null
             val text = try {
-                val asIs = recognize(engine, bitmap)
-                // A page stored upside down reads as noise: try it the other way up
-                if (!stopped && TextReadingChoice.worthRetrying(asIs)) {
-                    val other = Bitmap.createBitmap(
-                        bitmap, 0, 0, bitmap.width, bitmap.height,
-                        Matrix().apply { postRotate(180f) }, true
-                    )
-                    turned = other
-                    bitmap.recycle() // keep one full-size page in memory
-                    val otherText = recognize(engine, other)
-                    if (!stopped && TextReadingChoice.preferTurned(asIs, otherText)) otherText.copy(turned180 = true) else asIs
-                } else {
-                    asIs
+                if (stopped || closed) return null
+                // Ephemeral illumination cleanup on shadowed photos improves Tesseract's Otsu binarizer
+                val prepared = normalizeForOcrIfShadowed(bitmap)
+                try {
+                    val asIs = recognize(engine, prepared)
+                    // A page stored upside down reads as noise: try it the other way up
+                    if (!stopped && !closed && TextReadingChoice.worthRetrying(asIs)) {
+                        val other = Bitmap.createBitmap(
+                            prepared, 0, 0, prepared.width, prepared.height,
+                            Matrix().apply { postRotate(180f) }, true,
+                        )
+                        turned = other
+                        if (prepared !== bitmap) prepared.recycle()
+                        bitmap.recycle() // keep one full-size page in memory
+                        val otherText = recognize(engine, other)
+                        if (!stopped && !closed && TextReadingChoice.preferTurned(asIs, otherText)) {
+                            otherText.copy(turned180 = true)
+                        } else {
+                            asIs
+                        }
+                    } else {
+                        asIs
+                    }
+                } finally {
+                    if (prepared !== bitmap && !prepared.isRecycled) prepared.recycle()
                 }
             } finally {
                 if (!bitmap.isRecycled) bitmap.recycle()
                 turned?.recycle()
             }
             // A stopped recognition saw only part of the page: never keep that as the page's text
-            if (stopped) return null
+            if (stopped || closed) return null
             runCatching {
                 val f = cacheFile(imagePath, version)
                 val tmp = File(f.parentFile, f.name + ".tmp")
@@ -127,15 +175,22 @@ class PageTextReader(private val context: Context) {
             return text
         }
 
-        /** Stops a recognition running on another thread; later reads in this session return null. */
+        /** Stops a recognition running on another thread; safe against concurrent close(). */
         fun stop() {
             stopped = true
-            runCatching { api?.stop() }
+            synchronized(apiLock) {
+                if (!closed) {
+                    runCatching { api?.stop() }
+                }
+            }
         }
 
         private fun engine(): TessBaseAPI? {
-            if (failed) return null
-            api?.let { return it }
+            if (failed || stopped || closed) return null
+            synchronized(apiLock) {
+                if (closed) return null
+                api?.let { return it }
+            }
             return try {
                 val root = TesseractData.ensureInstalled(context)
                 val created = TessBaseAPI()
@@ -145,8 +200,16 @@ class PageTextReader(private val context: Context) {
                     null
                 } else {
                     created.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
-                    api = created
-                    created
+                    created.setVariable("user_defined_dpi", "300")
+                    synchronized(apiLock) {
+                        if (closed || stopped) {
+                            created.recycle()
+                            null
+                        } else {
+                            api = created
+                            created
+                        }
+                    }
                 }
             } catch (_: Throwable) {
                 failed = true
@@ -156,14 +219,52 @@ class PageTextReader(private val context: Context) {
 
         @Synchronized
         override fun close() {
-            api?.let { runCatching { it.recycle() } }
-            api = null
+            stopped = true
+            synchronized(apiLock) {
+                closed = true
+                api?.let { runCatching { it.recycle() } }
+                api = null
+            }
+        }
+    }
+
+    /**
+     * Checks whether [bitmap] has uneven lighting (e.g. a shadowed ORIGINAL photo) and runs a
+     * fast ephemeral PaperEnhancer pass so Tesseract's global Otsu threshold doesn't black out
+     * shadowed halves. Clean Enhanced/B&W pages pass straight through untouched.
+     */
+    private fun normalizeForOcrIfShadowed(bitmap: Bitmap): Bitmap {
+        val g = PaperEnhancer.GRID
+        if (bitmap.width < g * 2 || bitmap.height < g * 2) return bitmap
+        val small = Bitmap.createScaledBitmap(bitmap, g, g, true)
+        val field = try {
+            val px = IntArray(g * g)
+            small.getPixels(px, 0, g, 0, 0, g, g)
+            PaperEnhancer.lightField(px, g, g)
+        } finally {
+            if (small !== bitmap) small.recycle()
+        }
+        var maxShading = 1f
+        for (s in field.shading) if (s > maxShading) maxShading = s
+        // Already evenly lit (Enhanced, B&W, clean PDF render): skip extra pass
+        if (maxShading < 1.32f && field.gainR < 1.25f && field.gainG < 1.25f && field.gainB < 1.25f) {
+            return bitmap
+        }
+        val copy = bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: return bitmap
+        return try {
+            ImageFilterEngine.applyPaperFieldInPlace(copy, field)
+            copy
+        } catch (_: Throwable) {
+            copy.recycle()
+            bitmap
         }
     }
 
     private fun recognize(api: TessBaseAPI, bitmap: Bitmap): PageText {
         val w = bitmap.width.toFloat()
         val h = bitmap.height.toFloat()
+        val dpi = (max(bitmap.width, bitmap.height) / 11f).roundToInt().coerceIn(150, 300)
+        api.setVariable("user_defined_dpi", dpi.toString())
         api.setImage(bitmap)
         // Runs layout analysis and recognition; unlike getUTF8Text it can be stopped
         api.getHOCRText(0)

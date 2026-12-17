@@ -73,11 +73,14 @@ class PageOrientationCorrector(private val context: Context) {
                 if (small !== page) small.recycle()
             }
             val layout = TextOrientationDetector.pageLayout(lum, w, h, sheet)
-            val x0 = layout.region?.get(0) ?: 0
-            val y0 = layout.region?.get(1) ?: 0
+            val region = layout.region
+            val x0 = region?.get(0) ?: 0
+            val y0 = region?.get(1) ?: 0
+            val x1 = region?.get(2) ?: w
+            val y1 = region?.get(3) ?: h
             return if (layout.axis == TextAxis.VERTICAL) {
-                evaluateSideways(page, layout.analysis, x0, scale)
-            } else if (evaluateFlip(page, layout.analysis, y0, scale)) {
+                evaluateSideways(page, layout.analysis, x0, y0, y1, scale)
+            } else if (evaluateFlip(page, layout.analysis, y0, x0, x1, scale)) {
                 180
             } else {
                 0
@@ -88,7 +91,14 @@ class PageOrientationCorrector(private val context: Context) {
          * Text runs down the page: decide between a 90 and a 270 degree clockwise turn. [turned]
          * analyses the sheet turned 90 degrees clockwise; its rows are page columns from [x0].
          */
-        private fun evaluateSideways(page: Bitmap, turned: OrientationAnalysis, x0: Int, scale: Float): Int {
+        private fun evaluateSideways(
+            page: Bitmap,
+            turned: OrientationAnalysis,
+            x0: Int,
+            y0: Int,
+            y1: Int,
+            scale: Float
+        ): Int {
             if (turned.orientation == TextOrientation.NO_TEXT) return 0
             var confidence90: Int? = null
             var confidence270: Int? = null
@@ -98,7 +108,7 @@ class PageOrientationCorrector(private val context: Context) {
             synchronized(ocrLock) {
                 val api = engine()
                 if (band != null && api != null) {
-                    val sample = cropColumnsTurned(page, TextBand(band.top + x0, band.bottom + x0), scale)
+                    val sample = cropColumnsTurned(page, TextBand(band.top + x0, band.bottom + x0), y0, y1, scale)
                     if (sample != null) {
                         try {
                             val read90 = readSample(api, sample)
@@ -122,7 +132,14 @@ class PageOrientationCorrector(private val context: Context) {
         }
 
         /** [analysis] covers the sheet as captured; its rows are page rows from [y0]. */
-        private fun evaluateFlip(page: Bitmap, analysis: OrientationAnalysis, y0: Int, scale: Float): Boolean {
+        private fun evaluateFlip(
+            page: Bitmap,
+            analysis: OrientationAnalysis,
+            y0: Int,
+            x0: Int,
+            x1: Int,
+            scale: Float
+        ): Boolean {
             when (analysis.orientation) {
                 TextOrientation.UPRIGHT, TextOrientation.NO_TEXT -> return false
                 TextOrientation.UPSIDE_DOWN, TextOrientation.UNSURE -> Unit
@@ -132,7 +149,7 @@ class PageOrientationCorrector(private val context: Context) {
             // headers) can read as upside down when they are not, and a wrong flip is worse
             synchronized(ocrLock) {
                 val api = engine() ?: return false
-                val sample = cropSample(page, TextBand(band.top + y0, band.bottom + y0), scale) ?: return false
+                val sample = cropSample(page, TextBand(band.top + y0, band.bottom + y0), x0, x1, scale) ?: return false
                 try {
                     val asIs = readSample(api, sample)
                     val rotated = rotate(sample, 180f)
@@ -160,6 +177,7 @@ class PageOrientationCorrector(private val context: Context) {
                     null
                 } else {
                     api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK)
+                    api.setVariable("user_defined_dpi", "300")
                     tess = api
                     api
                 }
@@ -185,13 +203,15 @@ class PageOrientationCorrector(private val context: Context) {
         return OcrRead(confidence, text.count { it.isLetter() })
     }
 
-    /** Crops the OCR band from the full-resolution page, capped to [OCR_MAX_WIDTH] wide. */
-    private fun cropSample(page: Bitmap, band: TextBand, analysisScale: Float): Bitmap? {
+    /** Crops the OCR band inside [x0]..[x1] from the full-resolution page, capped to [OCR_MAX_WIDTH] wide. */
+    private fun cropSample(page: Bitmap, band: TextBand, x0: Int, x1: Int, analysisScale: Float): Bitmap? {
         val inv = 1f / analysisScale
         val top = (band.top * inv).toInt().coerceIn(0, page.height - 1)
         val bottom = (band.bottom * inv).roundToInt().coerceIn(top + 1, page.height)
-        if (bottom - top < OCR_MIN_HEIGHT) return null
-        val crop = Bitmap.createBitmap(page, 0, top, page.width, bottom - top)
+        val left = (x0 * inv).toInt().coerceIn(0, page.width - 1)
+        val right = (x1 * inv).roundToInt().coerceIn(left + 1, page.width)
+        if (bottom - top < OCR_MIN_HEIGHT || right - left < OCR_MIN_HEIGHT) return null
+        val crop = Bitmap.createBitmap(page, left, top, right - left, bottom - top)
         if (crop.width <= OCR_MAX_WIDTH) {
             return if (crop === page) page.copy(Bitmap.Config.ARGB_8888, false) else crop
         }
@@ -212,19 +232,22 @@ class PageOrientationCorrector(private val context: Context) {
     }
 
     /**
-     * Crops the page columns that a band of the 90-degree-turned analysis image covers and turns
-     * them 90 degrees clockwise, so the sample reads as text lines; capped to [OCR_MAX_WIDTH] wide.
+     * Crops the page columns inside [y0]..[y1] that a band of the 90-degree-turned analysis image
+     * covers and turns them 90 degrees clockwise, so the sample reads as text lines; capped to [OCR_MAX_WIDTH] wide.
      */
-    private fun cropColumnsTurned(page: Bitmap, band: TextBand, analysisScale: Float): Bitmap? {
+    private fun cropColumnsTurned(page: Bitmap, band: TextBand, y0: Int, y1: Int, analysisScale: Float): Bitmap? {
         val inv = 1f / analysisScale
         val left = (band.top * inv).toInt().coerceIn(0, page.width - 1)
         val right = (band.bottom * inv).roundToInt().coerceIn(left + 1, page.width)
-        if (right - left < OCR_MIN_HEIGHT) return null
-        val ratio = min(1f, OCR_MAX_WIDTH.toFloat() / page.height)
+        val top = (y0 * inv).toInt().coerceIn(0, page.height - 1)
+        val bottom = (y1 * inv).roundToInt().coerceIn(top + 1, page.height)
+        if (right - left < OCR_MIN_HEIGHT || bottom - top < OCR_MIN_HEIGHT) return null
+        val cropH = bottom - top
+        val ratio = min(1f, OCR_MAX_WIDTH.toFloat() / cropH)
         val m = Matrix().apply {
             postScale(ratio, ratio)
             postRotate(90f)
         }
-        return Bitmap.createBitmap(page, left, 0, right - left, page.height, m, true)
+        return Bitmap.createBitmap(page, left, top, right - left, cropH, m, true)
     }
 }

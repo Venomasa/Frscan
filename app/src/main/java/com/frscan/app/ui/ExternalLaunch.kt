@@ -1,8 +1,10 @@
 package com.frscan.app.ui
 
+import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.core.app.ActivityOptionsCompat
+import androidx.fragment.app.FragmentActivity
 
 /**
  * Implemented by the activity: keeps the current window insets while an external scanner or
@@ -10,6 +12,20 @@ import androidx.core.app.ActivityOptionsCompat
  */
 interface ExternalLaunchHost {
     fun prepareExternalLaunch()
+}
+
+/** Unwraps nested [ContextWrapper]s to locate the hosting [Activity], or null. */
+tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/** Unwraps nested [ContextWrapper]s to locate the hosting [FragmentActivity], or null. */
+tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {
+    is FragmentActivity -> this
+    is ContextWrapper -> baseContext.findFragmentActivity()
+    else -> null
 }
 
 /**

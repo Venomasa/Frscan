@@ -117,7 +117,7 @@ class PdfParser(
             if (c >= '0'.code && c <= '9'.code) {
                 val second = readRegularToken()
                 val gen = second.toIntOrNull()
-                if (gen != null) {
+                if (gen != null && gen >= 0) {
                     skipWhitespaceAndComments()
                     if (peek() == 'R'.code && !isRegular(peek(1))) {
                         pos++
@@ -183,7 +183,7 @@ class PdfParser(
                 is PdfRef -> lengthResolver(len)
                 else -> null
             }
-            val length = if (declared != null && declared >= 0 && endstreamFollows(dataStart + declared)) {
+            val length = if (declared != null && declared in 0L..(src.size - dataStart) && endstreamFollows(dataStart + declared)) {
                 declared
             } else {
                 findStreamEnd(dataStart) - dataStart
@@ -226,11 +226,14 @@ class PdfParser(
                         break
                     }
                 }
-                if (match) {
-                    var end = p
-                    if (end > dataStart && src.byteAt(end - 1) == 10) end--
-                    if (end > dataStart && src.byteAt(end - 1) == 13) end--
-                    return end
+                if (match && !isRegular(src.byteAt(p + keyword.length))) {
+                    val prev = if (p > dataStart) src.byteAt(p - 1) else 10
+                    if (!isRegular(prev)) {
+                        var end = p
+                        if (end > dataStart && src.byteAt(end - 1) == 10) end--
+                        if (end > dataStart && src.byteAt(end - 1) == 13) end--
+                        return end
+                    }
                 }
             }
             p++

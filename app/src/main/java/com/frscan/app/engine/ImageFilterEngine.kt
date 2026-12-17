@@ -6,8 +6,6 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -179,45 +177,51 @@ object ImageFilterEngine {
             if (small !== bitmap) small.recycle()
         }
 
-        val rowBuf = IntArray(w)
-        val scaleX = (gridW - 1).toFloat() / max(1, w - 1).toFloat()
-        val scaleY = (gridH - 1).toFloat() / max(1, h - 1).toFloat()
+        // Global paper brightness floor prevents solid dark banners/headers from bleaching to mid-grey
+        val sortedBg = bgGrid.sortedArray()
+        val globalPaper = sortedBg[(sortedBg.size * 3) / 4].coerceAtLeast(80f)
+        val headerFloor = globalPaper * 0.45f
 
-        for (y in 0 until h) {
-            bitmap.getPixels(rowBuf, 0, w, 0, y, w, 1)
-            val fy = y * scaleY
-            val y0 = fy.toInt().coerceIn(0, gridH - 1)
-            val y1 = min(gridH - 1, y0 + 1)
-            val wy = fy - y0
-            val row0 = y0 * gridW
-            val row1 = y1 * gridW
+        processBitmapChunks(bitmap) { buf, startY, rows ->
+            ParallelWork.runBands(rows, minBandRows = 32) { r0, r1 ->
+                for (k in r0 until r1) {
+                    val y = startY + k
+                    val fy = ((y + 0.5f) * gridH / h - 0.5f).coerceIn(0f, gridH - 1f)
+                    val y0 = fy.toInt()
+                    val y1 = min(gridH - 1, y0 + 1)
+                    val wy = fy - y0
+                    val row0 = y0 * gridW
+                    val row1 = y1 * gridW
+                    val off = k * w
+                    for (x in 0 until w) {
+                        val c = buf[off + x]
+                        val r = (c ushr 16) and 0xFF
+                        val g = (c ushr 8) and 0xFF
+                        val b = c and 0xFF
+                        val lum = 0.299f * r + 0.587f * g + 0.114f * b
 
-            for (x in 0 until w) {
-                val c = rowBuf[x]
-                val r = (c ushr 16) and 0xFF
-                val g = (c ushr 8) and 0xFF
-                val b = c and 0xFF
-                val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                        val fx = ((x + 0.5f) * gridW / w - 0.5f).coerceIn(0f, gridW - 1f)
+                        val x0 = fx.toInt()
+                        val x1 = min(gridW - 1, x0 + 1)
+                        val wx = fx - x0
 
-                val fx = x * scaleX
-                val x0 = fx.toInt().coerceIn(0, gridW - 1)
-                val x1 = min(gridW - 1, x0 + 1)
-                val wx = fx - x0
+                        val top = bgGrid[row0 + x0] + (bgGrid[row0 + x1] - bgGrid[row0 + x0]) * wx
+                        val bot = bgGrid[row1 + x0] + (bgGrid[row1 + x1] - bgGrid[row1 + x0]) * wx
+                        val localBg = max(top + (bot - top) * wy, headerFloor)
 
-                val top = bgGrid[row0 + x0] * (1f - wx) + bgGrid[row0 + x1] * wx
-                val bot = bgGrid[row1 + x0] * (1f - wx) + bgGrid[row1 + x1] * wx
-                val localBg = top * (1f - wy) + bot * wy
-
-                val v = normalizeShadowPixel(lum, localBg)
-                rowBuf[x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+                        val v = normalizeShadowPixel(lum, localBg)
+                        buf[off + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+                    }
+                }
             }
-            bitmap.setPixels(rowBuf, 0, w, 0, y, w, 1)
         }
     }
 
     /**
      * Enhanced filter ([PaperEnhancer]): even white paper without shadows or colour casts, ink
-     * deepened, colours kept. Rows are processed in bands on a few cores (disjoint rows only).
+     * deepened, colours kept. Bitmap JNI getPixels/setPixels run strictly on the calling thread;
+     * worker threads operate only on the disjoint IntArray slice so Skia is never raced and
+     * exceptions cannot trigger native use-after-free.
      */
     private fun applyPaperEnhanceInPlace(bitmap: Bitmap) {
         val w = bitmap.width
@@ -232,40 +236,26 @@ object ImageFilterEngine {
         } finally {
             if (small !== bitmap) small.recycle()
         }
-        val bands = min(enhanceThreads, max(1, h / 64))
-        val per = (h + bands - 1) / bands
-        val work = (0 until bands).map { band ->
-            Runnable {
-                val y0 = band * per
-                val y1 = min(h, y0 + per)
-                val chunk = 32
-                val buf = IntArray(w * chunk)
+        applyPaperFieldInPlace(bitmap, field)
+    }
+
+    /** Applies a precomputed [PaperEnhancer.LightField] to [bitmap] safely in parallel chunks. */
+    internal fun applyPaperFieldInPlace(bitmap: Bitmap, field: PaperEnhancer.LightField) {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 8 || h < 8) return
+        val g = field.gridW
+        processBitmapChunks(bitmap) { buf, startY, rows ->
+            ParallelWork.runBands(rows, minBandRows = 32) { r0, r1 ->
                 val rowGain = FloatArray(g)
-                val row = IntArray(w)
-                var y = y0
-                while (y < y1) {
-                    val n = min(chunk, y1 - y)
-                    bitmap.getPixels(buf, 0, w, 0, y, w, n)
-                    for (k in 0 until n) {
-                        System.arraycopy(buf, k * w, row, 0, w)
-                        PaperEnhancer.enhanceRow(row, y + k, w, h, field, rowGain)
-                        System.arraycopy(row, 0, buf, k * w, w)
-                    }
-                    bitmap.setPixels(buf, 0, w, 0, y, w, n)
-                    y += n
+                for (k in r0 until r1) {
+                    PaperEnhancer.enhanceRow(buf, startY + k, w, h, field, rowGain, offset = k * w)
                 }
             }
         }
-        if (work.size == 1) {
-            work[0].run()
-            return
-        }
-        val futures = work.drop(1).map { enhancePool.submit(it) }
-        work[0].run()
-        futures.forEach { it.get() }
     }
 
-    /** Whiteboard filter ([WhiteboardEnhancer]), rows in bands on a few cores like Enhanced. */
+    /** Whiteboard filter ([WhiteboardEnhancer]), processed in safe IntArray chunks on a few cores. */
     private fun applyWhiteboardInPlace(bitmap: Bitmap) {
         val w = bitmap.width
         val h = bitmap.height
@@ -279,35 +269,37 @@ object ImageFilterEngine {
         } finally {
             if (small !== bitmap) small.recycle()
         }
-        runInBands(h) { y0, y1 ->
-            val row = IntArray(w)
-            for (y in y0 until y1) {
-                bitmap.getPixels(row, 0, w, 0, y, w, 1)
-                WhiteboardEnhancer.enhanceRow(row, y, w, h, light)
-                bitmap.setPixels(row, 0, w, 0, y, w, 1)
+        processBitmapChunks(bitmap) { buf, startY, rows ->
+            ParallelWork.runBands(rows, minBandRows = 32) { r0, r1 ->
+                val rowR = FloatArray(g)
+                val rowG = FloatArray(g)
+                val rowB = FloatArray(g)
+                for (k in r0 until r1) {
+                    WhiteboardEnhancer.enhanceRow(buf, startY + k, w, h, light, offset = k * w, rowR = rowR, rowG = rowG, rowB = rowB)
+                }
             }
         }
     }
 
-    /** Runs [work] on disjoint row ranges of a [h]-row image, on a few cores. */
-    private fun runInBands(h: Int, work: (Int, Int) -> Unit) {
-        val bands = min(enhanceThreads, max(1, h / 64))
-        val per = (h + bands - 1) / bands
-        val jobs = (0 until bands).map { band -> Runnable { work(band * per, min(h, band * per + per)) } }
-        if (jobs.size == 1) {
-            jobs[0].run()
-            return
-        }
-        val futures = jobs.drop(1).map { enhancePool.submit(it) }
-        jobs[0].run()
-        futures.forEach { it.get() }
-    }
-
-    private val enhanceThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
-
-    private val enhancePool: ExecutorService by lazy {
-        Executors.newFixedThreadPool(max(1, enhanceThreads - 1)) { r ->
-            Thread(r, "enhance").apply { isDaemon = true }
+    /**
+     * Reads [bitmap] into a reusable ~1.5 MB IntArray chunk on the calling thread, passes it to
+     * [processChunk], and writes it back on the calling thread (zero concurrent Bitmap JNI calls).
+     */
+    private inline fun processBitmapChunks(
+        bitmap: Bitmap,
+        processChunk: (buf: IntArray, startY: Int, rows: Int) -> Unit
+    ) {
+        val w = bitmap.width
+        val h = bitmap.height
+        val chunkRows = (384 * 1024 / max(1, w)).coerceIn(32, 256).coerceAtMost(h)
+        val buf = IntArray(w * chunkRows)
+        var y = 0
+        while (y < h) {
+            val n = min(chunkRows, h - y)
+            bitmap.getPixels(buf, 0, w, 0, y, w, n)
+            processChunk(buf, y, n)
+            bitmap.setPixels(buf, 0, w, 0, y, w, n)
+            y += n
         }
     }
 

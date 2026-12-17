@@ -7,49 +7,54 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.frscan.app.BuildConfig
 import com.frscan.app.OrientationNotice
 import com.frscan.app.R
-import com.frscan.app.BuildConfig
-import com.frscan.app.data.backup.BackupFormatException
 import com.frscan.app.data.backup.AutoBackupRunner
+import com.frscan.app.data.backup.BackupFormatException
 import com.frscan.app.data.backup.BackupManager
+import com.frscan.app.data.backup.BackupPasswordRequiredException
 import com.frscan.app.data.backup.SaveFolder
 import com.frscan.app.data.backup.UriStreams
 import com.frscan.app.data.db.DocumentEntity
 import com.frscan.app.data.db.DocumentWithMeta
 import com.frscan.app.data.db.FolderEntity
 import com.frscan.app.data.db.PageEntity
+import com.frscan.app.data.db.TagEntity
 import com.frscan.app.data.prefs.AppLanguage
 import com.frscan.app.data.prefs.DocumentSort
+import com.frscan.app.data.prefs.ImportCleanMode
 import com.frscan.app.data.prefs.PdfPageSize
 import com.frscan.app.data.prefs.ScannerMode
 import com.frscan.app.data.prefs.ThemeMode
 import com.frscan.app.data.prefs.UserPreferences
 import com.frscan.app.data.prefs.UserPrefsState
 import com.frscan.app.data.repository.DocumentRepository
-import com.frscan.app.data.prefs.ImportCleanMode
 import com.frscan.app.data.storage.ImportProgress
 import com.frscan.app.data.storage.ImportProgressListener
 import com.frscan.app.data.storage.StorageStats
+import com.frscan.app.engine.DewarpField
 import com.frscan.app.engine.DocumentSorting
 import com.frscan.app.engine.EraseStroke
 import com.frscan.app.engine.ExportOptions
 import com.frscan.app.engine.ExportResult
+import com.frscan.app.engine.IdCardTemplate
 import com.frscan.app.engine.Markup
 import com.frscan.app.engine.NormalizedQuad
 import com.frscan.app.engine.NormalizedRect
-import com.frscan.app.engine.DewarpField
 import com.frscan.app.engine.PageFilterType
 import com.frscan.app.engine.PageText
 import com.frscan.app.engine.PageTextReader
-import com.frscan.app.engine.TitleSuggester
 import com.frscan.app.engine.PdfExportEngine
 import com.frscan.app.engine.PdfImportEngine
 import com.frscan.app.engine.PdfPasswordProtectedException
+import com.frscan.app.engine.TitleSuggester
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +62,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -85,7 +91,7 @@ sealed interface UiMessage {
  * configuration changes (rotation, dark-mode switch) instead of landing in a disposed composition.
  */
 sealed interface HomeEvent {
-    data class OpenDocument(val docId: Long) : HomeEvent
+    data class OpenDocument(val docId: Long, val initialPage: Int = 0) : HomeEvent
     data class Message(val message: UiMessage) : HomeEvent
     data object ClearIdCardInputs : HomeEvent
     /** The PDF needs a password; [wrongPassword] when the last one did not open it. */
@@ -102,7 +108,13 @@ sealed interface DocumentEvent {
     data object DocumentDeleted : DocumentEvent
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
+sealed interface SettingsEvent {
+    data class Message(val message: UiMessage) : SettingsEvent
+    data class BackupPasswordRequired(val uri: Uri, val wrongPassword: Boolean) : SettingsEvent
+    data class SaveFolderAdopted(val success: Boolean) : SettingsEvent
+}
+
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class HomeViewModel(
     private val repository: DocumentRepository,
     private val preferences: UserPreferences,
@@ -116,10 +128,13 @@ class HomeViewModel(
     /** A name for document [docId] taken from the text of its first page, or null when none was found. */
     suspend fun suggestTitle(docId: Long): String? {
         val first = repository.getPages(docId).firstOrNull() ?: return null
-        return textReader.readOnce(first.processedPath, first.updatedAt)?.let(TitleSuggester::suggest)
+        val text = textReader.readOnce(first.processedPath, first.updatedAt) ?: return null
+        runCatching { repository.indexPageOcr(first, text) }
+        return TitleSuggester.suggest(text)
     }
 
     private val selectedFolderId = MutableStateFlow<Long?>(null)
+    private val selectedTagId = MutableStateFlow<Long?>(null)
     private val searchQuery = MutableStateFlow("")
     private val activeJobs = AtomicInteger(0)
     private val isBusy = MutableStateFlow(false)
@@ -192,7 +207,18 @@ class HomeViewModel(
     val folders: StateFlow<List<FolderEntity>> = repository.observeFolders()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val tags: StateFlow<List<TagEntity>> = repository.observeTags()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val documentTagIds: StateFlow<Map<Long, Set<Long>>> = repository.observeAllDocumentTags()
+        .map { refs -> refs.groupBy({ it.documentId }, { it.tagId }).mapValues { it.value.toSet() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val activeDocumentCount: StateFlow<Int> = repository.observeActiveCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
     val activeFolderId: StateFlow<Long?> = selectedFolderId.asStateFlow()
+    val activeTagId: StateFlow<Long?> = selectedTagId.asStateFlow()
     val query: StateFlow<String> = searchQuery.asStateFlow()
     val busy: StateFlow<Boolean> = isBusy.asStateFlow()
 
@@ -210,20 +236,37 @@ class HomeViewModel(
 
     private val sortOrder = prefs.map { it.documentSort }.distinctUntilChanged()
 
-    val documents: StateFlow<List<DocumentWithMeta>> = combine(selectedFolderId, searchQuery) { folder, q ->
-        folder to q
-    }.flatMapLatest { (folder, q) ->
-        combine(repository.observeDocuments(folder, q), sortOrder) { docs, sort -> docs to sort }
-    }.mapLatest { (docs, sort) ->
-        val sizes = if (sort == DocumentSort.SIZE) sizesFor(docs) else emptyMap()
-        DocumentSorting.sort(docs, sort, sizes)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val debouncedQuery: Flow<String> = searchQuery
+        .debounce { q -> if (q.isBlank()) 0L else 200L }
+        .distinctUntilChanged()
 
-    val allDocuments: StateFlow<List<DocumentWithMeta>> = repository.observeDocuments(null, "")
+    val documents: StateFlow<List<DocumentWithMeta>> = combine(
+        selectedFolderId,
+        selectedTagId,
+        debouncedQuery
+    ) { folder, tag, q -> Triple(folder, tag, q) }
+        .flatMapLatest { (folder, tag, q) ->
+            combine(repository.observeDocuments(folder, q, tag), sortOrder) { docs, sort -> docs to sort }
+        }
+        .mapLatest { (docs, sort) ->
+            val sizes = if (sort == DocumentSort.SIZE) sizesFor(docs) else emptyMap()
+            DocumentSorting.sort(docs, sort, sizes)
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Map of documentId -> 0-based first page index matched by the current OCR full-text query. */
+    val ocrMatchPages: StateFlow<Map<Long, Int>> = debouncedQuery
+        .mapLatest { q ->
+            if (q.isBlank()) emptyMap() else repository.findOcrSearchHits(q)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     fun selectFolder(folderId: Long?) {
         selectedFolderId.value = folderId
+    }
+
+    fun selectTag(tagId: Long?) {
+        selectedTagId.value = if (selectedTagId.value == tagId) null else tagId
     }
 
     fun updateSearchQuery(newQuery: String) {
@@ -248,6 +291,25 @@ class HomeViewModel(
             if (selectedFolderId.value == folderId) {
                 selectedFolderId.value = null
             }
+        }
+    }
+
+    fun createTag(name: String, colorArgb: Int) {
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.createTag(name, colorArgb) }
+    }
+
+    fun deleteTag(tagId: Long) {
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) {
+            repository.deleteTag(tagId)
+            if (selectedTagId.value == tagId) {
+                selectedTagId.value = null
+            }
+        }
+    }
+
+    fun toggleDocumentTag(docId: Long, tagId: Long, attach: Boolean) {
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) {
+            repository.toggleDocumentTag(docId, tagId, attach)
         }
     }
 
@@ -331,7 +393,10 @@ class HomeViewModel(
         frontApplyExif: Boolean = true,
         frontLockPortrait: Boolean = false,
         backApplyExif: Boolean = true,
-        backLockPortrait: Boolean = false
+        backLockPortrait: Boolean = false,
+        template: IdCardTemplate = IdCardTemplate.LARGE_A4,
+        frontRotationDeg: Int? = null,
+        backRotationDeg: Int? = null
     ) {
         runImportJob(UiMessage.Text(R.string.scan_failed), paced = true) { progress ->
             try {
@@ -344,6 +409,9 @@ class HomeViewModel(
                     frontLockPortrait = frontLockPortrait,
                     backApplyExif = backApplyExif,
                     backLockPortrait = backLockPortrait,
+                    template = template,
+                    frontRotationDeg = frontRotationDeg,
+                    backRotationDeg = backRotationDeg,
                     progress = progress
                 )
                 openOrFail(id, R.string.scan_failed)
@@ -361,10 +429,26 @@ class HomeViewModel(
         runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.moveDocument(docId, folderId) }
     }
 
+    fun moveDocuments(docIds: Set<Long>, folderId: Long?) {
+        if (docIds.isEmpty()) return
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) {
+            repository.moveDocuments(docIds, folderId)
+            emit(HomeEvent.Message(UiMessage.Plural(R.plurals.batch_moved_msg, docIds.size)))
+        }
+    }
+
     fun moveToTrash(docId: Long) {
         runBusyJob(UiMessage.Text(R.string.edit_failed)) {
             repository.moveToTrash(docId)
             emit(HomeEvent.MovedToTrash(docId))
+        }
+    }
+
+    fun moveToTrashBatch(docIds: Set<Long>) {
+        if (docIds.isEmpty()) return
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) {
+            repository.moveToTrashBatch(docIds)
+            emit(HomeEvent.Message(UiMessage.Plural(R.plurals.batch_trashed_msg, docIds.size)))
         }
     }
 
@@ -374,6 +458,14 @@ class HomeViewModel(
 
     fun setPinned(docId: Long, pinned: Boolean) {
         runBusyJob(UiMessage.Text(R.string.edit_failed)) { repository.setPinned(docId, pinned) }
+    }
+
+    fun setPinnedBatch(docIds: Set<Long>, pinned: Boolean) {
+        if (docIds.isEmpty()) return
+        runBusyJob(UiMessage.Text(R.string.edit_failed)) {
+            repository.setPinnedBatch(docIds, pinned)
+            emit(HomeEvent.Message(UiMessage.Plural(R.plurals.batch_pinned_msg, docIds.size)))
+        }
     }
 
     fun setDocumentSort(sort: DocumentSort) {
@@ -434,6 +526,12 @@ class DocumentViewModel(
     val pages: StateFlow<List<PageEntity>> = repository.observePages(docId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val allTags: StateFlow<List<TagEntity>> = repository.observeTags()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val documentTags: StateFlow<List<TagEntity>> = repository.observeTagsForDocument(docId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val mutationMutex = Mutex()
     private val activeOps = AtomicInteger(0)
     private val isProcessing = MutableStateFlow(false)
@@ -477,8 +575,35 @@ class DocumentViewModel(
         runSerializedMutation { repository.renameDocument(docId, title) }
     }
 
+    fun toggleTag(tagId: Long, attach: Boolean) {
+        runSerializedMutation { repository.toggleDocumentTag(docId, tagId, attach) }
+    }
+
+    fun createAndAttachTag(name: String, colorArgb: Int) {
+        runSerializedMutation {
+            val tagId = repository.createTag(name, colorArgb) ?: return@runSerializedMutation
+            repository.toggleDocumentTag(docId, tagId, true)
+        }
+    }
+
     fun rotatePage(pageId: Long, deltaDegrees: Int = 90) {
         runSerializedMutation { failIfNot(repository.rotatePage(pageId, deltaDegrees)) }
+    }
+
+    fun resetPageRotation(pageId: Long) {
+        runSerializedMutation { repository.resetPagesRotation(docId, listOf(pageId)) }
+    }
+
+    fun rotatePages(pageIds: Set<Long>, deltaDegrees: Int = 90) {
+        if (pageIds.isEmpty()) return
+        runSerializedMutation {
+            val count = repository.rotatePages(docId, pageIds, deltaDegrees)
+            if (count > 0) {
+                emit(DocumentEvent.Message(UiMessage.Plural(R.plurals.batch_pages_rotated, count)))
+            } else {
+                emit(DocumentEvent.Message(editFailed))
+            }
+        }
     }
 
     fun rotateAllPages180() {
@@ -501,13 +626,21 @@ class DocumentViewModel(
         runSerializedMutation { failIfNot(repository.applyFilter(pageId, filterType)) }
     }
 
+    fun applyFilterToPages(pageIds: Set<Long>, filterType: PageFilterType) {
+        if (pageIds.isEmpty()) return
+        runSerializedMutation {
+            val count = repository.applyFilterToPages(docId, pageIds, filterType)
+            if (count > 0) {
+                emit(DocumentEvent.Message(UiMessage.Plural(R.plurals.batch_pages_filtered, count)))
+            }
+        }
+    }
+
     fun applyFilterToAllPages(filterType: PageFilterType) {
         runSerializedMutation {
             val count = repository.applyFilterToAllPages(docId, filterType)
             if (count > 0) {
                 emit(DocumentEvent.Message(UiMessage.Plural(R.plurals.filter_applied_all, count)))
-            } else {
-                emit(DocumentEvent.Message(editFailed))
             }
         }
     }
@@ -534,11 +667,14 @@ class DocumentViewModel(
     }
 
     /**
-     * Reads the text on [page] (cached per page version). Null when it could not be read. If the
-     * caller is cancelled the recognition is asked to stop.
+     * Reads the text on [page] (cached per page version) and saves it to the offline FTS4 index
+     * so full-text search on HomeScreen finds this page immediately.
      */
-    suspend fun readPageText(page: PageEntity): PageText? =
-        textReader.readOnce(page.processedPath, page.updatedAt)
+    suspend fun readPageText(page: PageEntity): PageText? {
+        val text = textReader.readOnce(page.processedPath, page.updatedAt) ?: return null
+        runCatching { repository.indexPageOcr(page, text) }
+        return text
+    }
 
     /** A document name taken from the text of the first page, or null when none was found. */
     suspend fun suggestTitle(): String? {
@@ -627,6 +763,25 @@ class DocumentViewModel(
         }
     }
 
+    fun reorderPages(orderedPageIds: List<Long>) {
+        runSerializedMutation {
+            repository.reorderPages(docId, orderedPageIds)
+        }
+    }
+
+    fun deletePages(pageIds: Set<Long>) {
+        if (pageIds.isEmpty()) return
+        runSerializedMutation {
+            val count = pageIds.size
+            val docDeleted = repository.deletePages(docId, pageIds)
+            if (docDeleted) {
+                emit(DocumentEvent.DocumentDeleted)
+            } else {
+                emit(DocumentEvent.Message(UiMessage.Plural(R.plurals.batch_pages_deleted, count)))
+            }
+        }
+    }
+
     fun deletePage(pageId: Long) {
         runSerializedMutation {
             val docDeleted = repository.deletePage(docId, pageId)
@@ -672,22 +827,37 @@ class SettingsViewModel(
     private val autoBackup: AutoBackupRunner
 ) : ViewModel() {
 
+    private val eventChannel = Channel<SettingsEvent>(Channel.BUFFERED)
+    val events: Flow<SettingsEvent> = eventChannel.receiveAsFlow()
+
+    private fun emit(event: SettingsEvent) {
+        eventChannel.trySend(event)
+    }
+
+    private val _saveFolderReachable = MutableStateFlow(true)
+    val saveFolderReachable: StateFlow<Boolean> = _saveFolderReachable.asStateFlow()
+
+    private var backupJob: Job? = null
+
     fun setNameTemplate(template: String) {
         viewModelScope.launch { runCatching { preferences.setNameTemplate(template.trim()) } }
     }
 
-    /** Uses the folder the user just picked; [onDone] gets false when access could not be kept. */
-    fun chooseSaveFolder(treeUri: Uri, onDone: (Boolean) -> Unit) {
+    /** Uses the folder the user just picked; reports result through [events]. */
+    fun chooseSaveFolder(treeUri: Uri) {
         viewModelScope.launch {
             val name = withContext(Dispatchers.IO) { saveFolder.adopt(treeUri) }
             if (name == null) {
-                onDone(false)
+                emit(SettingsEvent.SaveFolderAdopted(false))
                 return@launch
             }
             val old = prefs.value.saveFolderUri
             runCatching { preferences.setSaveFolder(treeUri.toString(), name) }
-            if (old.isNotEmpty() && old != treeUri.toString()) saveFolder.release(old)
-            onDone(true)
+            if (old.isNotEmpty() && old != treeUri.toString()) {
+                withContext(Dispatchers.IO) { saveFolder.release(old) }
+            }
+            _saveFolderReachable.value = true
+            emit(SettingsEvent.SaveFolderAdopted(true))
         }
     }
 
@@ -696,7 +866,8 @@ class SettingsViewModel(
         viewModelScope.launch {
             val old = prefs.value.saveFolderUri
             runCatching { preferences.setSaveFolder("", "") }
-            if (old.isNotEmpty()) saveFolder.release(old)
+            if (old.isNotEmpty()) withContext(Dispatchers.IO) { saveFolder.release(old) }
+            _saveFolderReachable.value = false
         }
     }
 
@@ -704,25 +875,53 @@ class SettingsViewModel(
         viewModelScope.launch { runCatching { preferences.setAutoBackupDays(days) } }
     }
 
-    /** True while Frscan can still write to the chosen folder. */
-    fun saveFolderReachable(): Boolean = saveFolder.hasAccess(prefs.value.saveFolderUri)
+    /** Refreshes storage stats and checks save folder reachability off the main thread. */
+    fun refreshSaveFolderStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val uri = prefs.value.saveFolderUri
+            _saveFolderReachable.value = uri.isNotEmpty() && saveFolder.hasAccess(uri)
+        }
+    }
+
+    /** Cancels an active manual backup, restore, or folder backup cleanly. */
+    fun cancelBackup() {
+        val job = backupJob ?: return
+        if (job.isActive) {
+            val wasRestoring = _backupProgress.value?.restoring == true
+            job.cancel()
+            emit(
+                SettingsEvent.Message(
+                    UiMessage.Text(if (wasRestoring) R.string.restore_cancelled else R.string.backup_cancelled)
+                )
+            )
+        }
+    }
 
     /** Makes an automatic-style backup in the save folder right away. */
-    fun backupToFolderNow(onDone: (UiMessage) -> Unit) {
+    fun backupToFolderNow() {
         if (_backupProgress.value != null) return
-        viewModelScope.launch {
+        backupJob = viewModelScope.launch {
             _backupProgress.value = BackupProgress(restoring = false, done = 0, total = 0)
-            val result = runCatching {
-                autoBackup.runIfDue(force = true) { done, total -> _backupProgress.value = BackupProgress(restoring = false, done = done, total = total) }
-            }.getOrDefault(AutoBackupRunner.Result.FAILED)
-            _backupProgress.value = null
-            onDone(
-                UiMessage.Text(
-                    when (result) {
-                        AutoBackupRunner.Result.DONE -> R.string.auto_backup_done
-                        AutoBackupRunner.Result.NO_FOLDER -> R.string.save_folder_unavailable
-                        else -> R.string.backup_failed
-                    }
+            val result = try {
+                autoBackup.runIfDue(force = true) { done, total ->
+                    _backupProgress.value = BackupProgress(restoring = false, done = done, total = total)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                AutoBackupRunner.Result.FAILED
+            } finally {
+                _backupProgress.value = null
+            }
+            emit(
+                SettingsEvent.Message(
+                    UiMessage.Text(
+                        when (result) {
+                            AutoBackupRunner.Result.DONE -> R.string.auto_backup_done
+                            AutoBackupRunner.Result.NO_FOLDER -> R.string.save_folder_unavailable
+                            else -> R.string.backup_failed
+                        }
+                    )
                 )
             )
         }
@@ -737,43 +936,58 @@ class SettingsViewModel(
     private val _backupProgress = MutableStateFlow<BackupProgress?>(null)
     val backupProgress: StateFlow<BackupProgress?> = _backupProgress.asStateFlow()
 
-    fun backup(uri: Uri, onDone: (UiMessage) -> Unit) {
+    fun backup(uri: Uri, password: String? = null) {
         if (_backupProgress.value != null) return
-        viewModelScope.launch {
+        backupJob = viewModelScope.launch {
             _backupProgress.value = BackupProgress(restoring = false, done = 0, total = 0)
             val message = try {
-                val summary = uriStreams.openOutput(uri)?.use { out ->
-                    backupManager.exportBackup(out, BuildConfig.VERSION_NAME) { done, total ->
-                        _backupProgress.value = BackupProgress(false, done, total)
-                    }
-                } ?: throw java.io.IOException("Cannot open file")
+                val summary = withContext(Dispatchers.IO) {
+                    uriStreams.openOutput(uri)?.use { out ->
+                        backupManager.exportBackup(
+                            out = out,
+                            appVersion = BuildConfig.VERSION_NAME,
+                            password = password?.takeIf { it.isNotEmpty() }
+                        ) { done, total ->
+                            _backupProgress.value = BackupProgress(false, done, total)
+                        }
+                    } ?: throw java.io.IOException("Cannot open file")
+                }
                 UiMessage.Plural(R.plurals.backup_done, summary.documents)
             } catch (ce: CancellationException) {
+                withContext(NonCancellable + Dispatchers.IO) { uriStreams.delete(uri) }
                 throw ce
             } catch (_: Throwable) {
                 // Do not leave a half-written backup that looks valid
-                uriStreams.delete(uri)
+                withContext(NonCancellable + Dispatchers.IO) { uriStreams.delete(uri) }
                 UiMessage.Text(R.string.backup_failed)
             } finally {
                 _backupProgress.value = null
             }
-            onDone(message)
+            emit(SettingsEvent.Message(message))
         }
     }
 
-    fun restore(uri: Uri, onDone: (UiMessage) -> Unit) {
+    fun restore(uri: Uri, password: String? = null) {
         if (_backupProgress.value != null) return
-        viewModelScope.launch {
+        backupJob = viewModelScope.launch {
             _backupProgress.value = BackupProgress(restoring = true, done = 0, total = 0)
-            val message = try {
-                val summary = uriStreams.openInput(uri)?.use { input ->
-                    backupManager.importBackup(input) { done, total ->
-                        _backupProgress.value = BackupProgress(true, done, total)
-                    }
-                } ?: throw java.io.IOException("Cannot open file")
+            val message: UiMessage? = try {
+                val summary = withContext(Dispatchers.IO) {
+                    uriStreams.openInput(uri)?.use { input ->
+                        backupManager.importBackup(
+                            input = input,
+                            password = password?.takeIf { it.isNotEmpty() }
+                        ) { done, total ->
+                            _backupProgress.value = BackupProgress(true, done, total)
+                        }
+                    } ?: throw java.io.IOException("Cannot open file")
+                }
                 UiMessage.Plural(R.plurals.restore_done, summary.documents)
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (pwd: BackupPasswordRequiredException) {
+                emit(SettingsEvent.BackupPasswordRequired(uri, pwd.wrongPassword))
+                null
             } catch (_: BackupFormatException) {
                 UiMessage.Text(R.string.restore_not_backup)
             } catch (_: Throwable) {
@@ -782,17 +996,25 @@ class SettingsViewModel(
                 _backupProgress.value = null
             }
             runCatching { _storageStats.value = repository.getStorageStats() }
-            onDone(message)
+            message?.let { emit(SettingsEvent.Message(it)) }
         }
     }
 
     init {
         refreshStorage()
+        viewModelScope.launch {
+            prefs.map { it.saveFolderUri }.distinctUntilChanged().collect { uri ->
+                _saveFolderReachable.value = withContext(Dispatchers.IO) {
+                    uri.isNotEmpty() && saveFolder.hasAccess(uri)
+                }
+            }
+        }
     }
 
     fun refreshStorage() {
         viewModelScope.launch {
             runCatching { _storageStats.value = repository.getStorageStats() }
+            refreshSaveFolderStatus()
         }
     }
 
@@ -836,21 +1058,21 @@ class SettingsViewModel(
         viewModelScope.launch { runCatching { preferences.recordUpdateCheck(timestampMs) } }
     }
 
-    fun removeKeptOriginals(onDone: (Int) -> Unit) {
+    fun removeKeptOriginals() {
         viewModelScope.launch {
             val removed = runCatching { repository.removeKeptOriginals() }.getOrDefault(0)
             runCatching { _storageStats.value = repository.getStorageStats() }
-            onDone(removed)
+            emit(SettingsEvent.Message(UiMessage.Plural(R.plurals.kept_originals_removed, removed)))
         }
     }
 
-    fun clearTempCache(onCleared: () -> Unit) {
+    fun clearTempCache() {
         viewModelScope.launch {
             runCatching {
                 repository.clearTempCache()
                 _storageStats.value = repository.getStorageStats()
             }
-            onCleared()
+            emit(SettingsEvent.Message(UiMessage.Text(R.string.cache_cleared)))
         }
     }
 
@@ -900,7 +1122,7 @@ class TrashViewModel(
 
     fun deleteForever(docId: Long) = run {
         repository.deletePermanently(docId)
-        null
+        UiMessage.Text(R.string.trash_deleted_one)
     }
 
     fun emptyTrash() = run {

@@ -40,6 +40,14 @@ jobs:
       - name: Lint
         run: gradle --console=plain :app:lintDebug
 
+      - name: Release build check
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=CI,O=Frscan,C=US"
+          fi
+          gradle --console=plain :app:assembleRelease
+
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4

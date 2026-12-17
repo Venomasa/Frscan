@@ -19,12 +19,62 @@ data class PdfBool(val value: Boolean) : PdfObj
 /** Keeps the exact source token so numbers are re-serialized byte-for-byte. */
 data class PdfNumber(val raw: String) : PdfObj {
     val asDouble: Double get() = raw.toDoubleOrNull() ?: 0.0
-    val asInt: Int get() = raw.toDoubleOrNull()?.toInt() ?: 0
-    val asLong: Long get() = raw.toDoubleOrNull()?.toLong() ?: 0L
+    val asInt: Int get() = raw.toIntOrNull() ?: raw.toDoubleOrNull()?.toInt() ?: 0
+    val asLong: Long get() = raw.toLongOrNull() ?: raw.toDoubleOrNull()?.toLong() ?: 0L
 }
 
 /** Name without the leading slash, kept raw (including any #xx escapes). */
-data class PdfName(val raw: String) : PdfObj
+data class PdfName(val raw: String) : PdfObj {
+    /** Decodes `#XX` hex escapes per ISO 32000-1 §7.3.5. */
+    fun decoded(): String = decode(raw)
+
+    companion object {
+        private const val HEX = "0123456789ABCDEF"
+
+        fun decode(raw: String): String {
+            if ('#' !in raw) return raw
+            val out = java.io.ByteArrayOutputStream(raw.length)
+            var i = 0
+            while (i < raw.length) {
+                if (raw[i] == '#' && i + 2 < raw.length) {
+                    val hi = Character.digit(raw[i + 1], 16)
+                    val lo = Character.digit(raw[i + 2], 16)
+                    if (hi >= 0 && lo >= 0) {
+                        out.write((hi shl 4) or lo)
+                        i += 3
+                        continue
+                    }
+                }
+                out.write(raw[i].code and 0xFF)
+                i++
+            }
+            return String(out.toByteArray(), Charsets.UTF_8)
+        }
+
+        /** Ensures any delimiter, whitespace, or non-printable byte in a name token is `#XX`-escaped. */
+        fun escapeForWrite(raw: String): String {
+            var needsEscape = false
+            for (ch in raw) {
+                val c = ch.code
+                if (c < 33 || c > 126 || PdfParser.isDelimiter(c)) {
+                    needsEscape = true
+                    break
+                }
+            }
+            if (!needsEscape) return raw
+            val sb = StringBuilder(raw.length + 8)
+            for (ch in raw) {
+                val c = ch.code and 0xFF
+                if (c < 33 || c > 126 || PdfParser.isDelimiter(c)) {
+                    sb.append('#').append(HEX[c ushr 4]).append(HEX[c and 0x0F])
+                } else {
+                    sb.append(ch)
+                }
+            }
+            return sb.toString()
+        }
+    }
+}
 
 class PdfString(val bytes: ByteArray) : PdfObj {
     override fun equals(other: Any?): Boolean = other is PdfString && other.bytes.contentEquals(bytes)
@@ -49,7 +99,7 @@ class PdfStream(
     val dataLength: Long
 ) : PdfObj {
     fun readRaw(): ByteArray {
-        require(dataLength <= Int.MAX_VALUE) { "Stream too large" }
+        if (dataLength < 0 || dataLength > Int.MAX_VALUE) throw PdfFormatException("Stream too large")
         return source.readBytes(dataPos, dataLength.toInt())
     }
 }
@@ -64,6 +114,9 @@ interface PdfByteSource : Closeable {
     fun byteAt(pos: Long): Int
 
     fun readBytes(pos: Long, length: Int): ByteArray {
+        if (length < 0 || pos < 0 || pos > size || length.toLong() > size - pos) {
+            throw PdfFormatException("Unexpected end of file")
+        }
         val out = ByteArray(length)
         for (i in 0 until length) {
             val b = byteAt(pos + i)
@@ -75,6 +128,9 @@ interface PdfByteSource : Closeable {
 
     /** Copies [length] bytes starting at [pos] to [out]. */
     fun copyTo(out: OutputStream, pos: Long, length: Long) {
+        if (length < 0 || pos < 0 || pos > size || length > size - pos) {
+            throw PdfFormatException("Unexpected end of file")
+        }
         var p = pos
         var remaining = length
         val chunk = ByteArray(32 * 1024)
@@ -98,12 +154,16 @@ class ByteArrayPdfSource(private val data: ByteArray) : PdfByteSource {
         if (pos < 0 || pos >= data.size) -1 else data[pos.toInt()].toInt() and 0xFF
 
     override fun readBytes(pos: Long, length: Int): ByteArray {
-        if (pos < 0 || pos + length > data.size) throw PdfFormatException("Unexpected end of file")
+        if (length < 0 || pos < 0 || pos > size || length.toLong() > size - pos) {
+            throw PdfFormatException("Unexpected end of file")
+        }
         return data.copyOfRange(pos.toInt(), pos.toInt() + length)
     }
 
     override fun copyTo(out: OutputStream, pos: Long, length: Long) {
-        if (pos < 0 || pos + length > data.size) throw PdfFormatException("Unexpected end of file")
+        if (length < 0 || pos < 0 || pos > size || length > size - pos) {
+            throw PdfFormatException("Unexpected end of file")
+        }
         out.write(data, pos.toInt(), length.toInt())
     }
 
@@ -140,7 +200,9 @@ class FilePdfSource(file: File) : PdfByteSource {
     }
 
     override fun readBytes(pos: Long, length: Int): ByteArray {
-        if (pos < 0 || pos + length > size) throw PdfFormatException("Unexpected end of file")
+        if (length < 0 || pos < 0 || pos > size || length.toLong() > size - pos) {
+            throw PdfFormatException("Unexpected end of file")
+        }
         val out = ByteArray(length)
         raf.seek(pos)
         raf.readFully(out)
@@ -148,7 +210,9 @@ class FilePdfSource(file: File) : PdfByteSource {
     }
 
     override fun copyTo(out: OutputStream, pos: Long, length: Long) {
-        if (pos < 0 || pos + length > size) throw PdfFormatException("Unexpected end of file")
+        if (length < 0 || pos < 0 || pos > size || length > size - pos) {
+            throw PdfFormatException("Unexpected end of file")
+        }
         raf.seek(pos)
         val chunk = ByteArray(64 * 1024)
         var remaining = length

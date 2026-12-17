@@ -29,8 +29,12 @@ object LocaleHelper {
     fun wrapContext(base: Context): Context {
         val lang = getSavedLanguageSync(base)
         if (lang == AppLanguage.SYSTEM) {
-            val systemLocale = Resources.getSystem().configuration.locales.let { list ->
-                if (!list.isEmpty) list[0] else Locale.getDefault()
+            val baseLocales = base.resources.configuration.locales
+            val systemLocale = if (!baseLocales.isEmpty) {
+                baseLocales[0]
+            } else {
+                val sys = Resources.getSystem().configuration.locales
+                if (!sys.isEmpty) sys[0] else Locale.getDefault()
             }
             Locale.setDefault(systemLocale)
             return base

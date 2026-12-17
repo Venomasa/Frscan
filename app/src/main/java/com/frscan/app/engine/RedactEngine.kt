@@ -5,6 +5,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import java.security.SecureRandom
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -43,8 +46,28 @@ data class NormalizedRect(
 
 object RedactEngine {
 
+    private val random = SecureRandom()
+
     /**
-     * Permanently paints blackout or pixelated mosaic blocks onto a new copy of [source]
+     * Pure helper (unit-tested): expands normalized bounds outward with a safety margin so
+     * sub-pixel rounding can never leave edge glyph pixels exposed outside a redaction box.
+     */
+    internal fun computeOutwardPixelBounds(
+        region: NormalizedRect,
+        width: Int,
+        height: Int,
+        marginPx: Int = 2
+    ): IntArray {
+        val n = region.normalized()
+        val l = (floor(n.left * width).toInt() - marginPx).coerceIn(0, (width - 1).coerceAtLeast(0))
+        val t = (floor(n.top * height).toInt() - marginPx).coerceIn(0, (height - 1).coerceAtLeast(0))
+        val r = (ceil(n.right * width).toInt() + marginPx).coerceIn((l + 1).coerceAtMost(width), width)
+        val b = (ceil(n.bottom * height).toInt() + marginPx).coerceIn((t + 1).coerceAtMost(height), height)
+        return intArrayOf(l, t, r, b)
+    }
+
+    /**
+     * Permanently paints blackout or hardened pixelated mosaic blocks onto a new copy of [source]
      * so sensitive regions cannot be recovered from the exported image or PDF.
      */
     fun applyRedactions(source: Bitmap, regions: List<NormalizedRect>): Bitmap {
@@ -68,10 +91,11 @@ object RedactEngine {
             }
 
             for (region in usable) {
-                val l = (region.left * w).roundToInt().coerceIn(0, w - 1)
-                val t = (region.top * h).roundToInt().coerceIn(0, h - 1)
-                val r = (region.right * w).roundToInt().coerceIn(l + 1, w)
-                val b = (region.bottom * h).roundToInt().coerceIn(t + 1, h)
+                val bounds = computeOutwardPixelBounds(region, w, h)
+                val l = bounds[0]
+                val t = bounds[1]
+                val r = bounds[2]
+                val b = bounds[3]
                 val rw = r - l
                 val rh = b - t
                 if (rw <= 0 || rh <= 0) continue
@@ -81,20 +105,38 @@ object RedactEngine {
                         canvas.drawRect(l.toFloat(), t.toFloat(), r.toFloat(), b.toFloat(), blackoutPaint)
                     }
                     RedactStyle.PIXELATE -> {
-                        if (rw < 8 || rh < 8) {
+                        if (rw < 12 || rh < 12) {
                             canvas.drawRect(l.toFloat(), t.toFloat(), r.toFloat(), b.toFloat(), blackoutPaint)
                         } else {
                             val crop = Bitmap.createBitmap(out, l, t, rw, rh)
                             try {
-                                val maxBlocksW = max(2, min(12, rw / 4))
-                                val maxBlocksH = max(2, min(12, rh / 4))
-                                val blockW = (rw / 24f).roundToInt().coerceIn(2, maxBlocksW)
-                                val blockH = (rh / 24f).roundToInt().coerceIn(2, maxBlocksH)
+                                // Coarser blocks + quantized random jitter defeat linear-average
+                                // (Depix-style) text recovery while keeping a clean mosaic look.
+                                val maxBlocksW = max(2, min(8, rw / 8))
+                                val maxBlocksH = max(2, min(8, rh / 10))
+                                val blockW = (rw / 36f).roundToInt().coerceIn(2, maxBlocksW)
+                                val blockH = (rh / 36f).roundToInt().coerceIn(2, maxBlocksH)
                                 val tiny = Bitmap.createScaledBitmap(crop, blockW, blockH, true)
                                 try {
-                                    val srcRect = Rect(0, 0, tiny.width, tiny.height)
-                                    val dstRect = Rect(l, t, r, b)
-                                    canvas.drawBitmap(tiny, srcRect, dstRect, mosaicPaint)
+                                    val hardened = if (tiny.isMutable) tiny else tiny.copy(Bitmap.Config.ARGB_8888, true)
+                                    try {
+                                        val px = IntArray(hardened.width * hardened.height)
+                                        hardened.getPixels(px, 0, hardened.width, 0, 0, hardened.width, hardened.height)
+                                        for (i in px.indices) {
+                                            val c = px[i]
+                                            val jitter = random.nextInt(29) - 14
+                                            val rr = ((((c ushr 16) and 0xFF) / 16) * 16 + jitter).coerceIn(0, 255)
+                                            val gg = ((((c ushr 8) and 0xFF) / 16) * 16 + jitter).coerceIn(0, 255)
+                                            val bb = (((c and 0xFF) / 16) * 16 + jitter).coerceIn(0, 255)
+                                            px[i] = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+                                        }
+                                        hardened.setPixels(px, 0, hardened.width, 0, 0, hardened.width, hardened.height)
+                                        val srcRect = Rect(0, 0, hardened.width, hardened.height)
+                                        val dstRect = Rect(l, t, r, b)
+                                        canvas.drawBitmap(hardened, srcRect, dstRect, mosaicPaint)
+                                    } finally {
+                                        if (hardened !== tiny) hardened.recycle()
+                                    }
                                 } finally {
                                     if (tiny !== crop) tiny.recycle()
                                 }

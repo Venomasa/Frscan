@@ -18,14 +18,14 @@ class ImportProgressTracker {
     companion object {
         /** How long a step stays visible when pacing a single photo. */
         fun minVisibleMs(stage: ImportStage): Long = when (stage) {
-            ImportStage.PREPARING -> 350L
-            ImportStage.DETECTING -> 550L
-            ImportStage.CROPPING -> 650L
-            ImportStage.ENHANCING -> 650L
-            ImportStage.ORIENTATION -> 450L
-            ImportStage.COMPOSING -> 550L
+            ImportStage.PREPARING -> 160L
+            ImportStage.DETECTING -> 260L
+            ImportStage.CROPPING -> 280L
+            ImportStage.ENHANCING -> 280L
+            ImportStage.ORIENTATION -> 200L
+            ImportStage.COMPOSING -> 260L
             ImportStage.RENDERING_PDF -> 0L
-            ImportStage.SAVING -> 450L
+            ImportStage.SAVING -> 200L
         }
 
         /**

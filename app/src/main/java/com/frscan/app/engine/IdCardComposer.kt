@@ -23,6 +23,15 @@ data class IdCardRect(
     val height: Int get() = bottom - top
 }
 
+enum class IdCardTemplate {
+    /** Large centered ID-1 cards filling the A4 sheet cleanly for easy reading. */
+    LARGE_A4,
+    /** Exact 1:1 physical ISO/IEC 7810 ID-1 print size (85.60 x 53.98 mm on A4). */
+    ACTUAL_1_TO_1,
+    /** ISO/IEC 7810 ID-3 Passport page (125 x 88 mm on A4). */
+    PASSPORT_ID3
+}
+
 data class IdCardA4Layout(
     val frontRect: IdCardRect,
     val backRect: IdCardRect
@@ -31,31 +40,48 @@ data class IdCardA4Layout(
 object IdCardComposer {
     // ISO/IEC 7810 ID-1 card standard aspect ratio: 85.60mm x 53.98mm
     const val ID_CARD_ASPECT_RATIO = 85.60f / 53.98f
+    const val PASSPORT_ASPECT_RATIO = 125.0f / 88.0f
 
-    // 200 DPI A4 canvas (~1654 x 2339 px) — crisp for print and fast in memory
+    // 200 DPI A4 canvas (210 x 297 mm -> ~1654 x 2339 px)
     const val A4_WIDTH_PX = 1654
     const val A4_HEIGHT_PX = 2339
+    private const val A4_WIDTH_MM = 210f
+    private const val A4_HEIGHT_MM = 297f
 
     /**
      * Pure geometry layout calculator so front & back cards sit centered in the upper
-     * and lower halves of an A4 sheet without overlap and preserving ISO ID-1 proportions.
+     * and lower halves of an A4 sheet without overlap and preserving ISO proportions.
      */
     fun computeIdCardA4Rects(
         pageWidth: Int = A4_WIDTH_PX,
-        pageHeight: Int = A4_HEIGHT_PX
+        pageHeight: Int = A4_HEIGHT_PX,
+        template: IdCardTemplate = IdCardTemplate.LARGE_A4
     ): IdCardA4Layout {
-        val horizontalMargin = (pageWidth * 0.14f).toInt()
-        val verticalMargin = (pageHeight * 0.08f).toInt()
         val gapBetweenCards = (pageHeight * 0.06f).toInt()
-
-        val maxCardW = pageWidth - horizontalMargin * 2
-        val halfAvailableH = (pageHeight - verticalMargin * 2 - gapBetweenCards) / 2
-
-        var cardW = maxCardW
-        var cardH = (cardW / ID_CARD_ASPECT_RATIO).toInt()
-        if (cardH > halfAvailableH) {
-            cardH = halfAvailableH
-            cardW = (cardH * ID_CARD_ASPECT_RATIO).toInt()
+        val (cardW, cardH) = when (template) {
+            IdCardTemplate.LARGE_A4 -> {
+                val horizontalMargin = (pageWidth * 0.14f).toInt()
+                val verticalMargin = (pageHeight * 0.08f).toInt()
+                val maxCardW = pageWidth - horizontalMargin * 2
+                val halfAvailableH = (pageHeight - verticalMargin * 2 - gapBetweenCards) / 2
+                var w = maxCardW
+                var h = (w / ID_CARD_ASPECT_RATIO).toInt()
+                if (h > halfAvailableH) {
+                    h = halfAvailableH
+                    w = (h * ID_CARD_ASPECT_RATIO).toInt()
+                }
+                w to h
+            }
+            IdCardTemplate.ACTUAL_1_TO_1 -> {
+                val w = (pageWidth * (85.60f / A4_WIDTH_MM)).roundToInt()
+                val h = (pageHeight * (53.98f / A4_HEIGHT_MM)).roundToInt()
+                w to h
+            }
+            IdCardTemplate.PASSPORT_ID3 -> {
+                val w = (pageWidth * (125.0f / A4_WIDTH_MM)).roundToInt()
+                val h = (pageHeight * (88.0f / A4_HEIGHT_MM)).roundToInt()
+                w to h
+            }
         }
 
         val left = (pageWidth - cardW) / 2
@@ -96,13 +122,20 @@ object IdCardComposer {
      * Streams one side at a time and recycles all bitmaps in finally blocks.
      * Returns true only when both sides decode and the JPEG writes successfully.
      */
-    fun composeIdCardA4(frontFile: File, backFile: File, outputFile: File): Boolean {
+    fun composeIdCardA4(
+        frontFile: File,
+        backFile: File,
+        outputFile: File,
+        template: IdCardTemplate = IdCardTemplate.LARGE_A4,
+        frontRotationDeg: Int? = null,
+        backRotationDeg: Int? = null
+    ): Boolean {
         val canvasBitmap = Bitmap.createBitmap(A4_WIDTH_PX, A4_HEIGHT_PX, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(canvasBitmap)
             canvas.drawColor(Color.WHITE)
 
-            val layout = computeIdCardA4Rects(A4_WIDTH_PX, A4_HEIGHT_PX)
+            val layout = computeIdCardA4Rects(A4_WIDTH_PX, A4_HEIGHT_PX, template)
             val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(45, 0, 0, 0)
@@ -110,8 +143,8 @@ object IdCardComposer {
                 strokeWidth = 2f
             }
 
-            if (!drawCard(canvas, frontFile, layout.frontRect, bitmapPaint, borderPaint)) return false
-            if (!drawCard(canvas, backFile, layout.backRect, bitmapPaint, borderPaint)) return false
+            if (!drawCard(canvas, frontFile, layout.frontRect, bitmapPaint, borderPaint, frontRotationDeg)) return false
+            if (!drawCard(canvas, backFile, layout.backRect, bitmapPaint, borderPaint, backRotationDeg)) return false
 
             outputFile.parentFile?.mkdirs()
             val ok = FileOutputStream(outputFile).use { out ->
@@ -123,6 +156,9 @@ object IdCardComposer {
                 outputFile.delete()
             }
             return ok
+        } catch (t: Throwable) {
+            outputFile.delete()
+            throw t
         } finally {
             canvasBitmap.recycle()
         }
@@ -133,13 +169,15 @@ object IdCardComposer {
         file: File,
         target: IdCardRect,
         bitmapPaint: Paint,
-        borderPaint: Paint
+        borderPaint: Paint,
+        rotationOverride: Int?
     ): Boolean {
         val decoded = decodeSampled(file, target.width, target.height) ?: return false
-        // If user photographed card vertically, rotate 90° so it matches landscape ID-1 card orientation
-        val oriented = if (decoded.height > decoded.width * 1.15f) {
+        val rot = rotationOverride?.let { ((it % 360) + 360) % 360 }
+            ?: if (decoded.height > decoded.width * 1.15f) 90 else 0
+        val oriented = if (rot != 0) {
             try {
-                ImageFilterEngine.rotateBitmap(decoded, 90)
+                ImageFilterEngine.rotateBitmap(decoded, rot)
             } finally {
                 decoded.recycle()
             }

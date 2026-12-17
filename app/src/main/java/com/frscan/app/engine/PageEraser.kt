@@ -41,9 +41,51 @@ object PageEraser {
         if (usable.isEmpty()) return
         val w = bitmap.width
         val h = bitmap.height
-        val box = strokeBounds(usable, w, h) ?: return
-        // Work on the strokes' area plus a ring of paper around them to fill from
-        val pad = max(8, (box[4] * 2f).toInt())
+        // Cluster disjoint strokes so erasing opposite corners never allocates a full-page buffer
+        for (cluster in clusterStrokes(usable, w, h)) {
+            eraseClusterInPlace(bitmap, cluster, w, h)
+        }
+    }
+
+    private fun clusterStrokes(strokes: List<EraseStroke>, w: Int, h: Int): List<List<EraseStroke>> {
+        val bounds = strokes.mapNotNull { s -> strokeBounds(listOf(s), w, h)?.let { s to it } }
+        if (bounds.size <= 1) return bounds.map { listOf(it.first) }
+        val parent = IntArray(bounds.size) { it }
+        fun find(a: Int): Int {
+            var x = a
+            while (parent[x] != x) {
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            }
+            return x
+        }
+        fun padded(b: IntArray): IntArray {
+            val pad = max(8, max(b[4] * 2, min(b[2] - b[0], b[3] - b[1]) / 4))
+            return intArrayOf(b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad)
+        }
+        val rects = bounds.map { padded(it.second) }
+        for (i in bounds.indices) {
+            val a = rects[i]
+            for (j in i + 1 until bounds.size) {
+                val b = rects[j]
+                if (a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]) {
+                    val ri = find(i)
+                    val rj = find(j)
+                    if (ri != rj) parent[ri] = rj
+                }
+            }
+        }
+        val groups = LinkedHashMap<Int, ArrayList<EraseStroke>>()
+        for (i in bounds.indices) {
+            groups.getOrPut(find(i)) { ArrayList() }.add(bounds[i].first)
+        }
+        return groups.values.toList()
+    }
+
+    private fun eraseClusterInPlace(bitmap: Bitmap, cluster: List<EraseStroke>, w: Int, h: Int) {
+        val box = strokeBounds(cluster, w, h) ?: return
+        // Work on the strokes' area plus a generous ring of paper around them to fill from
+        val pad = max(8, max(box[4] * 2, min(box[2] - box[0], box[3] - box[1]) / 4))
         val x0 = max(0, box[0] - pad)
         val y0 = max(0, box[1] - pad)
         val x1 = min(w, box[2] + pad)
@@ -63,7 +105,7 @@ object PageEraser {
                 strokeJoin = Paint.Join.ROUND
                 color = 0xFF000000.toInt()
             }
-            for (s in usable) {
+            for (s in cluster) {
                 paint.strokeWidth = (s.widthFraction * w).coerceAtLeast(1f)
                 if (s.points.size == 1) {
                     canvas.drawPoint(s.points[0].x * w, s.points[0].y * h, paint)
@@ -74,10 +116,18 @@ object PageEraser {
                     canvas.drawPath(path, paint)
                 }
             }
-            // Any coverage counts, so the brush's soft edge never pulls the stain back in
-            val alpha = ByteArray(rw * rh)
+            // Respect ALPHA_8 rowBytes padding on Skia builds that align rows to 4 bytes
+            val stride = maskBmp.rowBytes
+            val alpha = ByteArray(maskBmp.byteCount)
             maskBmp.copyPixelsToBuffer(java.nio.ByteBuffer.wrap(alpha))
-            mask = BooleanArray(rw * rh) { alpha[it].toInt() != 0 }
+            mask = BooleanArray(rw * rh)
+            for (y in 0 until rh) {
+                val srcRow = y * stride
+                val dstRow = y * rw
+                for (x in 0 until rw) {
+                    mask[dstRow + x] = alpha[srcRow + x].toInt() != 0
+                }
+            }
         } finally {
             maskBmp.recycle()
         }
@@ -125,31 +175,36 @@ object PageEraser {
         val f = max(1, ceil(sqrt(w.toDouble() * h / maxWorkPixels)).toInt())
         val bw = (w + f - 1) / f
         val bh = (h + f - 1) / f
-        // Base level: per block, weighted colour sums and the share of unmasked pixels
+        // Base level: per block, weighted colour sums and exact fractional coverage in [0, 1]
         var lw = bw
         var lh = bh
         var level = FloatArray(bw * bh * 4)
+        val blockCount = IntArray(bw * bh)
         for (y in 0 until h) {
             val by = y / f
             for (x in 0 until w) {
+                val bi = by * bw + x / f
+                blockCount[bi]++
                 val i = y * w + x
                 if (!source[i]) continue
                 val c = px[i]
-                val k = (by * bw + x / f) * 4
+                val k = bi * 4
                 level[k] += ((c ushr 16) and 0xFF).toFloat()
                 level[k + 1] += ((c ushr 8) and 0xFF).toFloat()
                 level[k + 2] += (c and 0xFF).toFloat()
                 level[k + 3] += 1f
             }
         }
-        val norm = 1f / (f * f)
-        for (k in 0 until bw * bh) {
-            level[k * 4] *= norm
-            level[k * 4 + 1] *= norm
-            level[k * 4 + 2] *= norm
-            level[k * 4 + 3] *= norm
+        for (bi in 0 until bw * bh) {
+            val inv = 1f / max(1, blockCount[bi])
+            val k = bi * 4
+            level[k] *= inv
+            level[k + 1] *= inv
+            level[k + 2] *= inv
+            level[k + 3] *= inv
         }
-        // Push: sum 2 x 2 children up to a single cell
+        // Push: average 2x2 children up to a single cell so fractional coverage stays in [0, 1]
+        // (avoids weight saturation where 1 pixel out of 4^L would zero out smoother coarser levels).
         val levels = ArrayList<FloatArray>()
         val sizes = ArrayList<IntArray>()
         levels += level
@@ -158,10 +213,18 @@ object PageEraser {
             val nw = (lw + 1) / 2
             val nh = (lh + 1) / 2
             val up = FloatArray(nw * nh * 4)
+            val childCnt = IntArray(nw * nh)
             for (y in 0 until lh) for (x in 0 until lw) {
                 val s = (y * lw + x) * 4
-                val d = ((y / 2) * nw + x / 2) * 4
+                val di = (y / 2) * nw + x / 2
+                childCnt[di]++
+                val d = di * 4
                 for (c in 0 until 4) up[d + c] += level[s + c]
+            }
+            for (di in 0 until nw * nh) {
+                val inv = 1f / max(1, childCnt[di])
+                val d = di * 4
+                for (c in 0 until 4) up[d + c] *= inv
             }
             level = up
             lw = nw

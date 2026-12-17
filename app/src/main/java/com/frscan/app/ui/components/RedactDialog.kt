@@ -3,6 +3,10 @@ package com.frscan.app.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -34,17 +40,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -56,6 +65,7 @@ import com.frscan.app.R
 import com.frscan.app.engine.NormalizedRect
 import com.frscan.app.engine.RedactStyle
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 @Composable
 fun RedactDialog(
@@ -69,7 +79,11 @@ fun RedactDialog(
 
     var currentStyle by remember { mutableStateOf(RedactStyle.BLACKOUT) }
     val committedRegions = remember { mutableStateListOf<NormalizedRect>() }
+    val redoStack = remember { mutableStateListOf<NormalizedRect>() }
     var activeDraft by remember { mutableStateOf<NormalizedRect?>(null) }
+
+    var canvasZoom by remember { mutableFloatStateOf(1f) }
+    var canvasPan by remember { mutableStateOf(Offset.Zero) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -103,7 +117,11 @@ fun RedactDialog(
                     Row {
                         IconButton(
                             enabled = committedRegions.isNotEmpty(),
-                            onClick = { if (committedRegions.isNotEmpty()) committedRegions.removeAt(committedRegions.lastIndex) }
+                            onClick = {
+                                if (committedRegions.isNotEmpty()) {
+                                    redoStack += committedRegions.removeAt(committedRegions.lastIndex)
+                                }
+                            }
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Undo,
@@ -112,8 +130,25 @@ fun RedactDialog(
                             )
                         }
                         IconButton(
+                            enabled = redoStack.isNotEmpty(),
+                            onClick = {
+                                if (redoStack.isNotEmpty()) {
+                                    committedRegions += redoStack.removeAt(redoStack.lastIndex)
+                                }
+                            }
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Redo,
+                                contentDescription = stringResource(R.string.redo),
+                                tint = if (redoStack.isNotEmpty()) Color.White else Color(0xFF475569)
+                            )
+                        }
+                        IconButton(
                             enabled = committedRegions.isNotEmpty(),
-                            onClick = { committedRegions.clear() }
+                            onClick = {
+                                committedRegions.clear()
+                                redoStack.clear()
+                            }
                         ) {
                             Icon(
                                 Icons.Default.DeleteSweep,
@@ -166,93 +201,155 @@ fun RedactDialog(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(16.dp)
+                        .clipToBounds(),
                     contentAlignment = Alignment.Center
                 ) {
                     if (previewState.isLoading) {
                         CircularProgressIndicator(color = Color(0xFF60A5FA))
                     } else if (previewBitmap != null && !previewBitmap.isRecycled) {
                         val density = LocalDensity.current
-                        val boxW = with(density) { maxWidth.toPx() }
-                        val boxH = with(density) { maxHeight.toPx() }
-                        val bmpW = previewBitmap.width.toFloat()
-                        val bmpH = previewBitmap.height.toFloat()
+                        val boxW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                        val boxH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                        val bmpW = previewBitmap.width.toFloat().coerceAtLeast(1f)
+                        val bmpH = previewBitmap.height.toFloat().coerceAtLeast(1f)
                         val scale = min(boxW / bmpW, boxH / bmpH)
-                        val dispW = bmpW * scale
-                        val dispH = bmpH * scale
+                        val dispW = (bmpW * scale).coerceAtLeast(1f)
+                        val dispH = (bmpH * scale).coerceAtLeast(1f)
                         val dispWdp = with(density) { dispW.toDp() }
                         val dispHdp = with(density) { dispH.toDp() }
 
                         Box(
                             modifier = Modifier
-                                .background(Color.Black)
-                                .size(dispWdp, dispHdp)
-                                .align(Alignment.Center)
-                        ) {
-                            Image(
-                                bitmap = remember(previewBitmap) { previewBitmap.asImageBitmap() },
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .align(Alignment.Center)
-                            )
-
-                            Canvas(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .pointerInput(dispW, dispH, currentStyle) {
-                                        detectDragGestures(
-                                            onDragStart = { start ->
-                                                val nx = (start.x / dispW).coerceIn(0f, 1f)
-                                                val ny = (start.y / dispH).coerceIn(0f, 1f)
-                                                activeDraft = NormalizedRect(nx, ny, nx, ny, currentStyle)
-                                            },
-                                            onDrag = { change, _ ->
-                                                change.consume()
-                                                val nx = (change.position.x / dispW).coerceIn(0f, 1f)
-                                                val ny = (change.position.y / dispH).coerceIn(0f, 1f)
-                                                activeDraft = activeDraft?.copy(right = nx, bottom = ny)
-                                            },
-                                            onDragEnd = {
-                                                val finished = activeDraft?.normalized()
-                                                if (finished != null && finished.isUsable()) {
-                                                    committedRegions.add(finished)
-                                                }
+                                .fillMaxSize()
+                                .pointerInput(dispW, dispH) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        do {
+                                            val ev = awaitPointerEvent()
+                                            if (ev.changes.count { it.pressed } >= 2) {
                                                 activeDraft = null
-                                            },
-                                            onDragCancel = { activeDraft = null }
-                                        )
+                                                val z = ev.calculateZoom()
+                                                val p = ev.calculatePan()
+                                                val nextZoom = (canvasZoom * z).coerceIn(1f, 4f)
+                                                if (nextZoom <= 1.02f) {
+                                                    canvasZoom = 1f
+                                                    canvasPan = Offset.Zero
+                                                } else {
+                                                    val maxX = (dispW * (nextZoom - 1f) / 2f).coerceAtLeast(0f)
+                                                    val maxY = (dispH * (nextZoom - 1f) / 2f).coerceAtLeast(0f)
+                                                    canvasZoom = nextZoom
+                                                    canvasPan = Offset(
+                                                        (canvasPan.x + p.x).coerceIn(-maxX, maxX),
+                                                        (canvasPan.y + p.y).coerceIn(-maxY, maxY)
+                                                    )
+                                                }
+                                                ev.changes.forEach { it.consume() }
+                                            }
+                                        } while (ev.changes.any { it.pressed })
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .background(Color.Black)
+                                    .size(dispWdp, dispHdp)
+                                    .graphicsLayer {
+                                        scaleX = canvasZoom
+                                        scaleY = canvasZoom
+                                        translationX = canvasPan.x
+                                        translationY = canvasPan.y
                                     }
                             ) {
-                                fun drawRegion(rect: NormalizedRect) {
-                                    val n = rect.normalized()
-                                    val left = n.left * size.width
-                                    val top = n.top * size.height
-                                    val w = (n.right - n.left) * size.width
-                                    val h = (n.bottom - n.top) * size.height
-                                    if (w <= 0f || h <= 0f) return
+                                Image(
+                                    bitmap = remember(previewBitmap) { previewBitmap.asImageBitmap() },
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .align(Alignment.Center)
+                                )
 
-                                    val fill = if (n.style == RedactStyle.BLACKOUT) {
-                                        Color.Black.copy(alpha = 0.92f)
-                                    } else {
-                                        Color(0xFF94A3B8).copy(alpha = 0.78f)
+                                Canvas(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .pointerInput(dispW, dispH, currentStyle) {
+                                            if (dispW <= 0f || dispH <= 0f) return@pointerInput
+                                            detectDragGestures(
+                                                onDragStart = { start ->
+                                                    val nx = (start.x / dispW).coerceIn(0f, 1f)
+                                                    val ny = (start.y / dispH).coerceIn(0f, 1f)
+                                                    activeDraft = NormalizedRect(nx, ny, nx, ny, currentStyle)
+                                                },
+                                                onDrag = { change, _ ->
+                                                    change.consume()
+                                                    val nx = (change.position.x / dispW).coerceIn(0f, 1f)
+                                                    val ny = (change.position.y / dispH).coerceIn(0f, 1f)
+                                                    activeDraft = activeDraft?.copy(right = nx, bottom = ny)
+                                                },
+                                                onDragEnd = {
+                                                    val finished = activeDraft?.normalized()
+                                                    if (finished != null && finished.isUsable()) {
+                                                        redoStack.clear()
+                                                        committedRegions.add(finished)
+                                                    }
+                                                    activeDraft = null
+                                                },
+                                                onDragCancel = { activeDraft = null }
+                                            )
+                                        }
+                                ) {
+                                    fun drawRegion(rect: NormalizedRect) {
+                                        val n = rect.normalized()
+                                        val left = n.left * size.width
+                                        val top = n.top * size.height
+                                        val w = (n.right - n.left) * size.width
+                                        val h = (n.bottom - n.top) * size.height
+                                        if (w <= 0f || h <= 0f) return
+
+                                        val fill = if (n.style == RedactStyle.BLACKOUT) {
+                                            Color.Black.copy(alpha = 0.92f)
+                                        } else {
+                                            Color(0xFF94A3B8).copy(alpha = 0.78f)
+                                        }
+                                        drawRect(
+                                            color = fill,
+                                            topLeft = Offset(left, top),
+                                            size = Size(w, h)
+                                        )
+                                        drawRect(
+                                            color = Color(0xFF60A5FA),
+                                            topLeft = Offset(left, top),
+                                            size = Size(w, h),
+                                            style = Stroke(width = 2.dp.toPx())
+                                        )
                                     }
-                                    drawRect(
-                                        color = fill,
-                                        topLeft = Offset(left, top),
-                                        size = Size(w, h)
-                                    )
-                                    drawRect(
-                                        color = Color(0xFF60A5FA),
-                                        topLeft = Offset(left, top),
-                                        size = Size(w, h),
-                                        style = Stroke(width = 2.dp.toPx())
+
+                                    committedRegions.forEach { drawRegion(it) }
+                                    activeDraft?.let { drawRegion(it) }
+                                }
+                            }
+
+                            if (canvasZoom > 1.05f) {
+                                Surface(
+                                    onClick = {
+                                        canvasZoom = 1f
+                                        canvasPan = Offset.Zero
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0xCC1E293B),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${(canvasZoom * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                     )
                                 }
-
-                                committedRegions.forEach { drawRegion(it) }
-                                activeDraft?.let { drawRegion(it) }
                             }
                         }
                     }

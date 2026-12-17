@@ -26,6 +26,60 @@ object ReleaseHistory {
 
     val entries: List<ReleaseHistoryEntry> = listOf(
         ReleaseHistoryEntry(
+            version = "2.0.0",
+            date = "2026-12-17",
+            summaryEn = "Offline full-text Arabic and English search, document tags, encrypted AES-256 backups, expanded PDF/PNG/ZIP exports, drag-to-reorder pages, editor zoom and redo, 50% storage savings, and a smaller APK.",
+            summaryAr = "بحث نصي أوفلاين داخل الصفحات بالعربية والإنجليزية، ووسوم لتنظيم المستندات، ونسخ احتياطي مشفر بـ AES-256، وخيارات تصدير PDF وPNG وZIP موسعة، وسحب وإفلات لترتيب الصفحات، وتقريب وإعادة في المحررات، وتوفير 50% من المساحة مع حجم تطبيق أصغر.",
+            addedEn = listOf(
+                "Offline full-text search across indexed pages with forgiving Arabic normalization, jumping straight to the matching page",
+                "Color-coded document tags with quick filtering on the home screen and multi-tag assignment per document",
+                "Optional AES-256-GCM password encryption for manual backups, plus battery-aware background scheduling for automatic backups",
+                "PNG lossless export, ZIP image archive export, Letter / Legal / A5 page sizes, page margins, and 2-pages-per-sheet (2-up) PDF printing",
+                "Multi-select on the home screen (long-press to pin, move, merge, or trash multiple documents) and batch rotate, filter, and delete in the page grid",
+                "Long-press drag-and-drop page reordering in the document overview grid",
+                "Copy detected tables as tab-separated values (TSV) straight from the page text reader",
+                "Actual 1:1 physical ISO ID-1 and Passport layouts plus per-side 90-degree rotation in ID Card mode",
+                "Two-finger pinch-to-zoom and Redo across Markup, Erase, and Redact editors"
+            ),
+            addedAr = listOf(
+                "بحث نصي أوفلاين داخل الصفحات المفهرسة مع تطبيع ذكي للعربية والفتح المباشر على الصفحة المطابقة",
+                "وسوم ملونة للمستندات مع فلترة سريعة من الشاشة الرئيسية وإمكانية إضافة أكثر من وسم لكل مستند",
+                "تشفير اختياري بكلمة مرور (AES-256-GCM) للنسخ الاحتياطية اليدوية، وجدولة خلفية تراعي البطارية للنسخ الاحتياطي التلقائي",
+                "تصدير صور PNG بدون فقد جودة، وأرشيف ZIP، ومقاسات Letter وLegal وA5، وهوامش للصفحات، وطباعة صفحتين في الورقة (2-up)",
+                "تحديد متعدد بالضغط المطول على المستندات (تثبيت، نقل، دمج، أو نقل للسلة جماعياً) وتدوير وفلترة وحذف جماعي في شبكة الصفحات",
+                "إعادة ترتيب الصفحات بالسحب والإفلات بالضغط المطول داخل عرض الشبكة",
+                "نسخ الجداول المكتشفة مباشرة بصيغة TSV من نافذة قراءة نص الصفحة",
+                "قوالب حجم حقيقي 1:1 لبطاقة الهوية وجواز السفر مع تدوير كل وجه في وضع البطاقة",
+                "تكبير بإصبعين وزر إعادة (Redo) داخل محررات التعليق والممحاة والإخفاء"
+            ),
+            improvedEn = listOf(
+                "Up to 50% lower internal storage usage by avoiding duplicate JPEGs for unmodified pages, with smaller, faster backups",
+                "Reorganized the page viewer toolbar into 6 clean groups with focal-point pinch zoom and smoother double-tap animation",
+                "Stronger Arabic BiDi searchable PDF text layers, sharper watermarks without overlapping letter blotches, and faster export budgeting with cancel support for every format",
+                "Adaptive grid columns on tablets and foldables, predictive back gesture support, and a smaller Release APK (-466 KB)"
+            ),
+            improvedAr = listOf(
+                "توفير يصل إلى 50% من مساحة التخزين الداخلية بعدم تكرار صور الصفحات غير المعدلة، مع نسخ احتياطية أصغر وأسرع",
+                "تنظيم شريط أدوات المستند في 6 مجموعات واضحة مع تقريب بؤري وحركة نقر مزدوج أكثر سلاسة",
+                "طبقة نص عربي أدق في ملفات PDF القابلة للبحث، وعلامات مائية أنقى بدون تداخل الحروف، وإمكانية إيقاف أي عملية تصدير",
+                "شبكة متكيفة على الأجهزة اللوحية والشاشات القابلة للطي، ودعم إيماءة الرجوع التنبؤية، وحجم APK أصغر بحوالي 466 كيلوبايت"
+            ),
+            fixedEn = listOf(
+                "Hardened App Lock: prevents dialogs from showing over the lock screen, requires biometric verification before disabling App Lock, and immediately purges unredacted PDF and OCR caches after redaction",
+                "Fixed highlighter colors turning muddy on JPEG export and wrapped long Arabic/English text notes inside page bounds",
+                "Fixed Manual Crop magnifier alignment near image edges and blocked self-crossing crop corners",
+                "Fixed signature tapping duplicating copies instead of moving the active signature, and fixed the Eraser spinner getting stuck on Undo",
+                "Fixed PDF encryption/decryption edge cases (V4 AES, R6 UTF-8 passwords, hybrid xref streams, and AcroForm parent links) and hardware-bitmap crashes on Android 9+"
+            ),
+            fixedAr = listOf(
+                "تعزيز قفل التطبيق: منع ظهور النوافذ فوق شاشة القفل، وطلب التحقق البايومتري قبل إيقاف القفل، ومسح فوري لملفات PDF وكاش النصوص غير المحجوبة بعد الإخفاء",
+                "إصلاح بهتان لون التظليل (الهايلايتر) عند الحفظ والتفاف الملاحظات النصية العربية والإنجليزية داخل حدود الصفحة",
+                "إصلاح محاذاة العدسة المكبرة في القص اليدوي قرب حواف الصورة ومنع الزوايا المتقاطعة",
+                "إصلاح تكرار التوقيع عند النقر بدلاً من تحريكه، وإصلاح تعليق مؤشر التحميل في الممحاة عند التراجع",
+                "إصلاح حالات خاصة في تشفير وقراءة ملفات PDF وكراشات الـ Hardware Bitmap على أندرويد 9 والأحدث"
+            )
+        ),
+        ReleaseHistoryEntry(
             version = "1.9.1",
             date = "2026-12-12",
             summaryEn = "A cleaner eraser, searchable PDFs that read upside-down pages, a smarter crop and book split, and fixes for landscape viewing, page turning and Arabic display.",

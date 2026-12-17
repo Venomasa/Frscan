@@ -30,16 +30,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -55,6 +59,9 @@ import com.frscan.app.ui.FrscanNavHost
 import com.frscan.app.ui.theme.FrscanTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+
+/** True while the biometric lock overlay is active; Dialogs/BottomSheets must not compose while locked. */
+val LocalAppLocked = compositionLocalOf { false }
 
 sealed interface IncomingSharePayload {
     data class Images(val uris: List<Uri>) : IncomingSharePayload
@@ -78,10 +85,13 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
                 ?.toLongOrNull()
                 ?.takeIf { it > 0 }
         private const val LOCK_TIMEOUT_MS = 20_000L
+        /** Generous grace period while inside an external scanner/camera/file picker launched by Frscan. */
+        private const val EXTERNAL_LAUNCH_GRACE_MS = 5L * 60_000L
         private const val KEY_IS_LOCKED = "state_is_locked"
         private const val KEY_BG_ELAPSED = "state_bg_elapsed"
         private const val KEY_COLD_LOCK_DONE = "state_cold_lock_done"
         private const val KEY_UNLOCKED_SESSION = "state_unlocked_session"
+        private const val KEY_EXTERNAL_LAUNCH_AT = "state_external_launch_at"
         private const val KEY_PENDING_SHORTCUT = "state_pending_shortcut"
         private const val KEY_PENDING_SHARE_KIND = "state_pending_share_kind"
         private const val KEY_PENDING_SHARE_URIS = "state_pending_share_uris"
@@ -93,8 +103,9 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
     private val pendingSharePayload = MutableStateFlow<IncomingSharePayload?>(null)
     private var isLocked by mutableStateOf(false)
     private var backgroundedAtElapsedMs: Long = 0L
+    private var externalLaunchElapsedMs: Long = 0L
     private var hasEvaluatedColdStartLock: Boolean = false
-    private var hasUnlockedThisSession: Boolean = false
+    private var hasUnlockedThisSession by mutableStateOf(false)
 
     /** Last insets applied while not frozen; replayed while an external scanner opens. */
     private var lastAppliedInsets: WindowInsetsCompat? = null
@@ -107,8 +118,18 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        // On API 24-27 onSaveInstanceState runs BEFORE onStop: ensure a background timestamp is
+        // persisted if we are not simply rotating, so process death in background always re-locks.
+        val bgStamp = if (backgroundedAtElapsedMs > 0L) {
+            backgroundedAtElapsedMs
+        } else if (!isChangingConfigurations) {
+            SystemClock.elapsedRealtime()
+        } else {
+            0L
+        }
         outState.putBoolean(KEY_IS_LOCKED, isLocked)
-        outState.putLong(KEY_BG_ELAPSED, backgroundedAtElapsedMs)
+        outState.putLong(KEY_BG_ELAPSED, bgStamp)
+        outState.putLong(KEY_EXTERNAL_LAUNCH_AT, externalLaunchElapsedMs)
         outState.putBoolean(KEY_COLD_LOCK_DONE, hasEvaluatedColdStartLock)
         outState.putBoolean(KEY_UNLOCKED_SESSION, hasUnlockedThisSession)
         // A share or shortcut that arrived while locked must survive rotation / process recreation
@@ -157,6 +178,7 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
         if (savedInstanceState != null) {
             isLocked = savedInstanceState.getBoolean(KEY_IS_LOCKED, false)
             backgroundedAtElapsedMs = savedInstanceState.getLong(KEY_BG_ELAPSED, 0L)
+            externalLaunchElapsedMs = savedInstanceState.getLong(KEY_EXTERNAL_LAUNCH_AT, 0L)
             hasEvaluatedColdStartLock = savedInstanceState.getBoolean(KEY_COLD_LOCK_DONE, false)
             hasUnlockedThisSession = savedInstanceState.getBoolean(KEY_UNLOCKED_SESSION, false)
             restorePendingIntents(savedInstanceState)
@@ -165,6 +187,8 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
             if (UserPreferences.isBiometricLockEnabledSync(this)) {
                 isLocked = true
                 hasEvaluatedColdStartLock = true
+            } else {
+                hasUnlockedThisSession = true
             }
         }
 
@@ -199,10 +223,10 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
 
             val showLockOverlay = isLocked && (prefs.biometricLockEnabled || !prefs.isLoaded)
 
-            LaunchedEffect(prefs.biometricLockEnabled, showLockOverlay) {
+            LaunchedEffect(prefs.isLoaded, prefs.biometricLockEnabled, showLockOverlay) {
                 if (prefs.biometricLockEnabled || showLockOverlay) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                } else {
+                } else if (prefs.isLoaded) {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
@@ -235,60 +259,81 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
                     modifier = Modifier.fillMaxSize(),
                     color = bgColor
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        FrscanNavHost(
-                            container = container,
-                            isLocked = showLockOverlay,
-                            pendingShortcutAction = shortcutAction,
-                            onConsumeShortcut = { pendingShortcutAction.value = null },
-                            pendingSharePayload = sharePayload,
-                            onConsumeShare = { pendingSharePayload.value = null }
-                        )
+                    CompositionLocalProvider(LocalAppLocked provides showLockOverlay) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // Never mount app content before first unlock on cold start; on timeout
+                            // re-lock keep nav backstack alive but hide content, block TalkBack, and
+                            // detach all Dialog/BottomSheet windows via LocalAppLocked.
+                            if (hasUnlockedThisSession || !showLockOverlay) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(
+                                            if (showLockOverlay) {
+                                                Modifier
+                                                    .alpha(0f)
+                                                    .clearAndSetSemantics { }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                ) {
+                                    FrscanNavHost(
+                                        container = container,
+                                        isLocked = showLockOverlay,
+                                        pendingShortcutAction = shortcutAction,
+                                        onConsumeShortcut = { pendingShortcutAction.value = null },
+                                        pendingSharePayload = sharePayload,
+                                        onConsumeShare = { pendingSharePayload.value = null }
+                                    )
+                                }
+                            }
 
-                        if (showLockOverlay) {
-                            BackHandler(enabled = true) {
-                                // Consume back press while app is locked
-                            }
-                            LaunchedEffect(Unit) {
-                                triggerUnlockPrompt()
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(bgColor)
-                                    .pointerInput(Unit) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                awaitPointerEvent().changes.forEach { it.consume() }
+                            if (showLockOverlay) {
+                                BackHandler(enabled = true) {
+                                    // Consume back press while app is locked
+                                }
+                                LaunchedEffect(Unit) {
+                                    triggerUnlockPrompt()
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(bgColor)
+                                        .pointerInput(Unit) {
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                                }
                                             }
                                         }
+                                        .padding(32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(56.dp)
+                                    )
+                                    Spacer(Modifier.height(16.dp))
+                                    Text(
+                                        text = stringResource(R.string.biometric_prompt_title),
+                                        style = MaterialTheme.typography.titleLarge
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.biometric_locked_subtitle),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.height(24.dp))
+                                    Button(onClick = { triggerUnlockPrompt() }) {
+                                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(stringResource(R.string.biometric_unlock_button))
                                     }
-                                    .padding(32.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(56.dp)
-                                )
-                                Spacer(Modifier.height(16.dp))
-                                Text(
-                                    text = stringResource(R.string.biometric_prompt_title),
-                                    style = MaterialTheme.typography.titleLarge
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = stringResource(R.string.biometric_locked_subtitle),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.height(24.dp))
-                                Button(onClick = { triggerUnlockPrompt() }) {
-                                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(stringResource(R.string.biometric_unlock_button))
                                 }
                             }
                         }
@@ -299,6 +344,7 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
     }
 
     override fun prepareExternalLaunch() {
+        externalLaunchElapsedMs = SystemClock.elapsedRealtime()
         if (lastAppliedInsets == null) return
         insetsFrozen = true
         // Safety net: if the external activity never covers us, stop replaying old insets.
@@ -322,6 +368,7 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
     override fun onResume() {
         super.onResume()
         unfreezeInsets()
+        externalLaunchElapsedMs = 0L
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -342,11 +389,15 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
         val container = (application as FrscanApp).container
         val lockEnabled = container.prefsState.value.biometricLockEnabled ||
             UserPreferences.isBiometricLockEnabledSync(this)
-        if (lockEnabled &&
-            backgroundedAtElapsedMs > 0L &&
-            SystemClock.elapsedRealtime() - backgroundedAtElapsedMs > LOCK_TIMEOUT_MS
-        ) {
-            isLocked = true
+        if (lockEnabled && backgroundedAtElapsedMs > 0L) {
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = now - backgroundedAtElapsedMs
+            val inExternalLaunch = externalLaunchElapsedMs > 0L &&
+                (backgroundedAtElapsedMs - externalLaunchElapsedMs) in 0L..10_000L
+            val timeoutMs = if (inExternalLaunch) EXTERNAL_LAUNCH_GRACE_MS else LOCK_TIMEOUT_MS
+            if (elapsed < 0L || elapsed > timeoutMs) {
+                isLocked = true
+            }
         }
         backgroundedAtElapsedMs = 0L
     }
@@ -401,7 +452,7 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
             }
             Intent.ACTION_VIEW -> {
                 val dataUri = intent.data
-                if (dataUri != null) {
+                if (dataUri != null && !isPrivateAppFileUri(dataUri)) {
                     val mime = intent.type ?: safeGetMimeType(dataUri).orEmpty()
                     if (mime.equals("application/pdf", ignoreCase = true) ||
                         dataUri.toString().endsWith(".pdf", ignoreCase = true)
@@ -412,6 +463,19 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
                 }
             }
         }
+    }
+
+    /** Rejects file:// URIs targeting this app's own private storage directory. */
+    private fun isPrivateAppFileUri(uri: Uri): Boolean {
+        if (!uri.scheme.equals("file", ignoreCase = true)) return false
+        val path = uri.path ?: return true
+        val target = runCatching { java.io.File(path).canonicalPath }.getOrNull() ?: return true
+        val roots = listOfNotNull(
+            runCatching { filesDir.canonicalPath }.getOrNull(),
+            runCatching { cacheDir.canonicalPath }.getOrNull(),
+            runCatching { applicationInfo.dataDir?.let { java.io.File(it).canonicalPath } }.getOrNull()
+        )
+        return roots.any { root -> target == root || target.startsWith(root + java.io.File.separator) }
     }
 
     @Suppress("DEPRECATION")
@@ -468,7 +532,11 @@ class MainActivity : FragmentActivity(), ExternalLaunchHost {
                         isLocked = false
                         hasUnlockedThisSession = true
                     },
-                    onError = { /* Keep lock screen visible */ }
+                    onError = { errMsg ->
+                        if (errMsg.isNotBlank()) {
+                            Toast.makeText(this, errMsg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 )
             }
         }

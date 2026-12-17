@@ -430,7 +430,7 @@
     <string name="save_folder_unavailable">The save folder is no longer available. Choose it again in Settings.</string>
     <string name="copy_text_tool">Text</string>
     <string name="page_text_title">Text on this page</string>
-    <string name="reading_text">Reading text on the device...</string>
+    <string name="reading_text">Reading text on the device…</string>
     <string name="page_text_failed">Could not read the text on this page.</string>
     <string name="page_text_none">No text was found on this page.</string>
     <string name="copy_text">Copy</string>
@@ -476,6 +476,99 @@
     <string name="before">Before</string>
     <string name="after">After</string>
     <string name="auto_backup_failed_status">The last automatic backup failed. Check that the save folder is still there.</string>
-    <string name="export_text_missing">Text could not be read on %1$d of %2$d pages; those pages are not searchable.</string>
+    <plurals name="export_text_missing">
+        <item quantity="one">Text could not be read on %1$d of %2$d pages; that page is not searchable.</item>
+        <item quantity="other">Text could not be read on %1$d of %2$d pages; those pages are not searchable.</item>
+    </plurals>
     <string name="export_cancel">Stop</string>
+    <string name="tags">Tags</string>
+    <string name="manage_tags">Manage tags</string>
+    <string name="new_tag">New tag</string>
+    <string name="tag_name_hint">Tag name</string>
+    <string name="no_tags_yet">No tags yet</string>
+    <string name="delete_tag_confirm">Delete tag \"%s\"? Documents will not be deleted.</string>
+    <string name="ocr_match_page">Text match: Page %d</string>
+    <string name="empty_folder_title">This folder is empty</string>
+    <string name="empty_folder_subtitle">Scan a document here or move existing documents into this folder.</string>
+    <string name="empty_tag_title">No documents with this tag</string>
+    <string name="empty_tag_subtitle">Open a document or long-press it to assign this tag.</string>
+    <plurals name="batch_moved_msg">
+        <item quantity="one">Moved %d document</item>
+        <item quantity="other">Moved %d documents</item>
+    </plurals>
+    <plurals name="batch_trashed_msg">
+        <item quantity="one">Moved %d document to trash</item>
+        <item quantity="other">Moved %d documents to trash</item>
+    </plurals>
+    <plurals name="batch_pinned_msg">
+        <item quantity="one">Updated %d document</item>
+        <item quantity="other">Updated %d documents</item>
+    </plurals>
+    <string name="no_app_available">No compatible app found on this device</string>
+    <string name="dock_fix">Fix</string>
+    <string name="dock_annotate">Annotate</string>
+    <string name="dock_text">Text</string>
+    <string name="rotate_cw">90° CW</string>
+    <string name="rotate_ccw">90° CCW</string>
+    <string name="add_from_gallery">Gallery</string>
+    <string name="add_from_camera">Scan</string>
+    <string name="drag_to_reorder_hint">Drag pages to reorder</string>
+    <plurals name="batch_delete_pages_title">
+        <item quantity="one">Delete %d page?</item>
+        <item quantity="other">Delete %d pages?</item>
+    </plurals>
+    <string name="batch_delete_pages_msg">The selected pages will be removed permanently.</string>
+    <plurals name="batch_pages_deleted">
+        <item quantity="one">Deleted %d page</item>
+        <item quantity="other">Deleted %d pages</item>
+    </plurals>
+    <plurals name="batch_pages_rotated">
+        <item quantity="one">Rotated %d page</item>
+        <item quantity="other">Rotated %d pages</item>
+    </plurals>
+    <plurals name="batch_pages_filtered">
+        <item quantity="one">Updated %d page</item>
+        <item quantity="other">Updated %d pages</item>
+    </plurals>
+    <string name="batch_filter">Filter</string>
+    <string name="batch_rotate">Rotate</string>
+    <string name="format_png">PNG</string>
+    <string name="format_zip">ZIP</string>
+    <string name="page_size_letter">Letter</string>
+    <string name="page_size_legal">Legal</string>
+    <string name="page_size_a5">A5</string>
+    <string name="export_margins">Page margins</string>
+    <string name="margin_none">None</string>
+    <string name="margin_narrow">Narrow</string>
+    <string name="margin_standard">Standard</string>
+    <string name="export_two_up">2 pages per sheet</string>
+    <string name="export_two_up_subtitle">Places two pages side by side on landscape sheets</string>
+    <string name="export_zip_subtitle">All pages bundled into one archive</string>
+    <string name="export_png_subtitle">Lossless images for crisp text and diagrams</string>
+    <string name="backup_encrypt_title">Backup encryption</string>
+    <string name="backup_encrypt_subtitle">Optionally protect this backup with a password (AES-256). Keep the password safe; it cannot be recovered.</string>
+    <string name="backup_password_optional">Password (leave empty for unencrypted)</string>
+    <string name="backup_confirm_password">Confirm password</string>
+    <string name="backup_passwords_mismatch">Passwords do not match</string>
+    <string name="backup_continue">Continue</string>
+    <string name="backup_password_title">Encrypted backup</string>
+    <string name="backup_password_message">Enter the password used to protect this backup.</string>
+    <string name="backup_password_wrong">Wrong password. Please try again.</string>
+    <string name="backup_cancelled">Backup cancelled</string>
+    <string name="restore_cancelled">Restore cancelled</string>
+    <string name="storage_pdf_sources_row">Imported PDF sources: %s</string>
+    <string name="biometric_disable_title">Turn off App Lock</string>
+    <string name="biometric_disable_subtitle">Verify your identity to disable App Lock</string>
+    <string name="redo">Redo</string>
+    <string name="retry">Retry</string>
+    <string name="crop_invalid_quad">Corners must form a valid non-crossing quadrilateral</string>
+    <string name="markup_add_signature">Add copy</string>
+    <string name="id_card_template">Card layout</string>
+    <string name="id_template_large">Large A4</string>
+    <string name="id_template_actual">1:1 Actual</string>
+    <string name="id_template_passport">Passport</string>
+    <string name="rotate_side">Rotate 90°</string>
+    <string name="copy_as_table">Copy table</string>
+    <string name="table_copied">Table copied (TSV)</string>
+    <string name="trash_deleted_one">Deleted permanently</string>
 </resources>

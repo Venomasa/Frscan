@@ -132,25 +132,29 @@ object AutoDocumentDetector {
      */
     fun detectDocumentQuad(source: Bitmap): NormalizedQuad? {
         if (source.width < 64 || source.height < 64) return null
-        val scale = min(1f, PRESCALE_MAX_SIDE.toFloat() / max(source.width, source.height).toFloat())
-        val w = max(1, (source.width * scale).roundToInt())
-        val h = max(1, (source.height * scale).roundToInt())
-        val scaled = if (scale < 1f) Bitmap.createScaledBitmap(source, w, h, true) else source
-        val readable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            scaled.config == Bitmap.Config.HARDWARE
+        val swSource = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            source.config == Bitmap.Config.HARDWARE
         ) {
-            val swCopy = scaled.copy(Bitmap.Config.ARGB_8888, false)
-            if (scaled !== source) scaled.recycle()
-            swCopy ?: return null
+            source.copy(Bitmap.Config.ARGB_8888, false) ?: return null
         } else {
-            scaled
+            source
         }
+        val scale = min(1f, PRESCALE_MAX_SIDE.toFloat() / max(swSource.width, swSource.height).toFloat())
+        val w = max(1, (swSource.width * scale).roundToInt())
+        val h = max(1, (swSource.height * scale).roundToInt())
+        var scaled: Bitmap? = null
         return try {
+            val readable = if (scale < 1f) {
+                Bitmap.createScaledBitmap(swSource, w, h, true).also { scaled = it }
+            } else {
+                swSource
+            }
             val pixels = IntArray(w * h)
             readable.getPixels(pixels, 0, w, 0, 0, w, h)
             detect(pixels, w, h)
         } finally {
-            if (readable !== source) readable.recycle()
+            if (scaled != null && scaled !== swSource && scaled !== source) scaled?.recycle()
+            if (swSource !== source) swSource.recycle()
         }
     }
 
@@ -168,7 +172,10 @@ object AutoDocumentDetector {
         val prob = net.segment(pixels, width, height)
         val result = maskScene(prob, pixels, width, height)?.let { candidates(it, limit) }.orEmpty()
         if (!secondLook) return result
+        val topAgree = result.firstOrNull()?.let { maskAgreement(prob, it.quad) } ?: 0f
+        if (topAgree >= selfCheckTrust) return result
         val zoomed = zoomIn(prob, pixels, width, height) ?: return result
+        if (result.isNotEmpty() && maskAgreement(prob, zoomed.quad) <= topAgree) return result
         return (listOf(zoomed) + result).take(limit)
     }
 
@@ -568,8 +575,15 @@ object AutoDocumentDetector {
         synchronized(this) {
             model?.let { return it }
             val loader = modelLoader ?: return null
-            val loaded = runCatching(loader).getOrNull()
-            if (loaded == null) modelLoader = null
+            val loaded = try {
+                loader()
+            } catch (_: OutOfMemoryError) {
+                // Transient memory pressure: allow a later photo to retry loading the asset.
+                return null
+            } catch (_: Throwable) {
+                modelLoader = null
+                return null
+            }
             model = loaded
             return loaded
         }
@@ -636,8 +650,24 @@ object AutoDocumentDetector {
                 mag[y0 + x] = hypot(dx, dy)
             }
         }
-        val sorted = mag.copyOf().also { it.sort() }
-        val threshold = max(40f, sorted[((sorted.size - 1) * 0.88f).toInt()])
+        var maxMag = 0f
+        for (m in mag) if (m > maxMag) maxMag = m
+        val threshold = if (maxMag <= 40f) {
+            40f
+        } else {
+            val bins = 512
+            val hist = IntArray(bins)
+            val inv = (bins - 1) / maxMag
+            for (m in mag) hist[(m * inv).toInt().coerceIn(0, bins - 1)]++
+            val target = ((mag.size - 1) * 0.88f).toInt()
+            var accCnt = 0
+            var bin = 0
+            while (bin < bins - 1 && accCnt + hist[bin] <= target) {
+                accCnt += hist[bin]
+                bin++
+            }
+            max(40f, bin * maxMag / (bins - 1))
+        }
 
         val diag = ceil(hypot(w.toFloat(), h.toFloat())).toInt() + 1
         val stride = 2 * diag + 1
@@ -1047,8 +1077,25 @@ object AutoDocumentDetector {
         for (k in 0 until 4) a2 += px[k] * py[(k + 1) % 4] - px[(k + 1) % 4] * py[k]
         // Screen space (+y down): positive signed area means clockwise
         val order = if (a2 >= 0f) intArrayOf(0, 1, 2, 3) else intArrayOf(0, 3, 2, 1)
+        // Pick the clockwise edge oriented closest to +X (left-to-right top edge) so narrow
+        // skewed receipts or wide tilted cards never misassign topLeft to a side corner.
         var first = 0
-        for (k in 1 until 4) if (px[order[k]] + py[order[k]] < px[order[first]] + py[order[first]]) first = k
+        var bestScore = -Float.MAX_VALUE
+        var bestTie = Float.MAX_VALUE
+        for (k in 0 until 4) {
+            val i0 = order[k]
+            val i1 = order[(k + 1) % 4]
+            val dx = px[i1] - px[i0]
+            val dy = py[i1] - py[i0]
+            val len = hypot(dx, dy)
+            val cosTop = if (len > 1e-6f) dx / len else -1f
+            val tie = px[i0] + py[i0]
+            if (cosTop > bestScore + 1e-4f || (abs(cosTop - bestScore) <= 1e-4f && tie < bestTie)) {
+                bestScore = cosTop
+                bestTie = tie
+                first = k
+            }
+        }
         val o = IntArray(4) { order[(first + it) % 4] }
         val quad = NormalizedQuad(
             topLeftX = px[o[0]], topLeftY = py[o[0]],

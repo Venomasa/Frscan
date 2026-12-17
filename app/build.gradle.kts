@@ -15,8 +15,11 @@ android {
         applicationId = "com.frscan.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 25
-        versionName = "1.9.1"
+        versionCode = 26
+        versionName = "2.0.0"
+
+        // Frscan is strictly bilingual (English + Arabic); strip unused dependency locales.
+        resourceConfigurations += listOf("en", "ar")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -91,7 +94,11 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "DebugProbesKt.bin",
+                "okhttp3/internal/publicsuffix/**"
+            )
         }
         // Compress the bundled OCR native libraries inside the APK: Frscan ships as a direct
         // GitHub download, so download size matters more than the one-time extraction on install.

@@ -38,41 +38,44 @@ object PdfEncryptor {
 
     /** Builds AES-256 (R6) keys for [password]; the owner password is the same password. */
     internal fun buildKeys(password: String, random: SecureRandom = SecureRandom()): Keys {
-        val pwd = password.toByteArray(Charsets.UTF_8).let { if (it.size > 127) it.copyOf(127) else it }
+        val pwd = PdfSecurityHandler.prepareR6Password(password)
         val fileKey = ByteArray(32).also { random.nextBytes(it) }
         val zeroIv = ByteArray(16)
+        try {
+            val userValidationSalt = ByteArray(8).also { random.nextBytes(it) }
+            val userKeySalt = ByteArray(8).also { random.nextBytes(it) }
+            val u = PdfSecurityHandler.hashR6(6, pwd, userValidationSalt, null) + userValidationSalt + userKeySalt
+            val ue = PdfSecurityHandler.aesCbcNoPadding(
+                Cipher.ENCRYPT_MODE, PdfSecurityHandler.hashR6(6, pwd, userKeySalt, null), zeroIv, fileKey
+            )
 
-        val userValidationSalt = ByteArray(8).also { random.nextBytes(it) }
-        val userKeySalt = ByteArray(8).also { random.nextBytes(it) }
-        val u = PdfSecurityHandler.hashR6(6, pwd, userValidationSalt, null) + userValidationSalt + userKeySalt
-        val ue = PdfSecurityHandler.aesCbcNoPadding(
-            Cipher.ENCRYPT_MODE, PdfSecurityHandler.hashR6(6, pwd, userKeySalt, null), zeroIv, fileKey
-        )
+            val ownerValidationSalt = ByteArray(8).also { random.nextBytes(it) }
+            val ownerKeySalt = ByteArray(8).also { random.nextBytes(it) }
+            val o = PdfSecurityHandler.hashR6(6, pwd, ownerValidationSalt, u) + ownerValidationSalt + ownerKeySalt
+            val oe = PdfSecurityHandler.aesCbcNoPadding(
+                Cipher.ENCRYPT_MODE, PdfSecurityHandler.hashR6(6, pwd, ownerKeySalt, u), zeroIv, fileKey
+            )
 
-        val ownerValidationSalt = ByteArray(8).also { random.nextBytes(it) }
-        val ownerKeySalt = ByteArray(8).also { random.nextBytes(it) }
-        val o = PdfSecurityHandler.hashR6(6, pwd, ownerValidationSalt, u) + ownerValidationSalt + ownerKeySalt
-        val oe = PdfSecurityHandler.aesCbcNoPadding(
-            Cipher.ENCRYPT_MODE, PdfSecurityHandler.hashR6(6, pwd, ownerKeySalt, u), zeroIv, fileKey
-        )
-
-        val p = ALL_PERMISSIONS
-        val permsPlain = ByteArray(16)
-        for (i in 0 until 4) permsPlain[i] = (p shr (8 * i)).toByte()
-        for (i in 4 until 8) permsPlain[i] = 0xFF.toByte()
-        permsPlain[8] = 'T'.code.toByte() // metadata is encrypted
-        permsPlain[9] = 'a'.code.toByte()
-        permsPlain[10] = 'd'.code.toByte()
-        permsPlain[11] = 'b'.code.toByte()
-        val tail = ByteArray(4).also { random.nextBytes(it) }
-        System.arraycopy(tail, 0, permsPlain, 12, 4)
-        // ISO 32000-2 7.6.4.4.8 requires a single AES-ECB block for /Perms (one fixed 16-byte block)
-        @SuppressLint("GetInstance")
-        val perms = Cipher.getInstance("AES/ECB/NoPadding").run {
-            init(Cipher.ENCRYPT_MODE, SecretKeySpec(fileKey, "AES"))
-            doFinal(permsPlain)
+            val p = ALL_PERMISSIONS
+            val permsPlain = ByteArray(16)
+            for (i in 0 until 4) permsPlain[i] = (p shr (8 * i)).toByte()
+            for (i in 4 until 8) permsPlain[i] = 0xFF.toByte()
+            permsPlain[8] = 'T'.code.toByte() // metadata is encrypted
+            permsPlain[9] = 'a'.code.toByte()
+            permsPlain[10] = 'd'.code.toByte()
+            permsPlain[11] = 'b'.code.toByte()
+            val tail = ByteArray(4).also { random.nextBytes(it) }
+            System.arraycopy(tail, 0, permsPlain, 12, 4)
+            // ISO 32000-2 7.6.4.4.8 requires a single AES-ECB block for /Perms (one fixed 16-byte block)
+            @SuppressLint("GetInstance")
+            val perms = Cipher.getInstance("AES/ECB/NoPadding").run {
+                init(Cipher.ENCRYPT_MODE, SecretKeySpec(fileKey, "AES"))
+                doFinal(permsPlain)
+            }
+            return Keys(fileKey, o, u, oe, ue, perms, p)
+        } finally {
+            pwd.fill(0)
         }
-        return Keys(fileKey, o, u, oe, ue, perms, p)
     }
 
     /** Size of [plainLength] bytes after AES-CBC with a 16-byte IV and PKCS#7 padding. */
@@ -87,7 +90,11 @@ object PdfEncryptor {
         return PdfDocumentReader(FilePdfSource(input)).use { reader ->
             if (reader.isEncrypted) throw PdfFormatException("Already encrypted")
             val keys = buildKeys(password, random)
-            FileOutputStream(output).use { out -> writeEncrypted(reader, keys, out, random) }
+            try {
+                FileOutputStream(output).use { out -> writeEncrypted(reader, keys, out, random) }
+            } finally {
+                keys.fileKey.fill(0)
+            }
         }
     }
 
@@ -110,10 +117,14 @@ object PdfEncryptor {
 
         counting.write("%PDF-1.7\n%".toByteArray(StandardCharsets.US_ASCII) + byteArrayOf(0xE2.toByte(), 0xE3.toByte(), 0xCF.toByte(), 0xD3.toByte(), '\n'.code.toByte()))
 
+        val keySpec = SecretKeySpec(keys.fileKey, "AES")
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        val iv = ByteArray(16)
+
         val offsets = HashMap<Int, Long>()
         var maxNum = 0
         for (num in reader.objectNumbers()) {
-            val obj = runCatching { reader.getObject(num) }.getOrNull() ?: continue
+            val obj = reader.getObject(num)
             if (obj is PdfNull) continue
             if (obj is PdfStream && (obj.dict.name("Type") == "XRef" || obj.dict.name("Type") == "ObjStm")) continue
             maxNum = maxOf(maxNum, num)
@@ -126,17 +137,16 @@ object PdfEncryptor {
                     for ((k, v) in obj.dict.map) {
                         if (k == "Length") continue
                         dict.write(" /".toByteArray(StandardCharsets.US_ASCII))
-                        dict.write(k.toByteArray(StandardCharsets.ISO_8859_1))
+                        dict.write(PdfName.escapeForWrite(k).toByteArray(StandardCharsets.ISO_8859_1))
                         dict.write(' '.code)
-                        writeEncryptedValue(v, dict, keys.fileKey, random)
+                        writeEncryptedValue(v, dict, keySpec, cipher, iv, random)
                     }
                     dict.write(" /Length ${encryptedLength(obj.dataLength)} >>".toByteArray(StandardCharsets.US_ASCII))
                     counting.write(dict.toByteArray())
                     ascii("\nstream\n")
-                    val iv = ByteArray(16).also { random.nextBytes(it) }
+                    random.nextBytes(iv)
                     counting.write(iv)
-                    val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keys.fileKey, "AES"), IvParameterSpec(iv))
+                    cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(iv))
                     val shield = object : OutputStream() {
                         // CipherOutputStream.close() must flush the padding without closing the file
                         override fun write(b: Int) = counting.write(b)
@@ -149,7 +159,7 @@ object PdfEncryptor {
                 }
                 else -> {
                     val body = ByteArrayOutputStream()
-                    writeEncryptedValue(obj, body, keys.fileKey, random)
+                    writeEncryptedValue(obj, body, keySpec, cipher, iv, random)
                     counting.write(body.toByteArray())
                     ascii("\nendobj\n")
                 }
@@ -170,11 +180,26 @@ object PdfEncryptor {
         )
 
         val size = encryptNum + 1
+        val freeNums = (1 until size).filter { it !in offsets }
+        val nextFree = HashMap<Int, Int>(freeNums.size + 1)
+        if (freeNums.isEmpty()) {
+            nextFree[0] = 0
+        } else {
+            nextFree[0] = freeNums.first()
+            for (i in freeNums.indices) {
+                nextFree[freeNums[i]] = if (i + 1 < freeNums.size) freeNums[i + 1] else 0
+            }
+        }
         val xrefStart = offset
-        ascii("xref\n0 $size\n0000000000 65535 f \n")
+        ascii("xref\n0 $size\n")
+        ascii(String.format(Locale.US, "%010d 65535 f \n", nextFree[0] ?: 0))
         for (num in 1 until size) {
             val off = offsets[num]
-            ascii(if (off != null) String.format(Locale.US, "%010d 00000 n \n", off) else "0000000000 00001 f \n")
+            if (off != null) {
+                ascii(String.format(Locale.US, "%010d 00000 n \n", off))
+            } else {
+                ascii(String.format(Locale.US, "%010d 00001 f \n", nextFree[num] ?: 0))
+            }
         }
         val id = hex(ByteArray(16).also { random.nextBytes(it) })
         ascii("trailer\n<< /Size $size /Root ${root.num} 0 R ")
@@ -184,20 +209,26 @@ object PdfEncryptor {
         return offset
     }
 
-    /** Serializes [obj] with every string encrypted (AES-256-CBC, random IV, PKCS#7). */
-    private fun writeEncryptedValue(obj: PdfObj, out: ByteArrayOutputStream, key: ByteArray, random: SecureRandom) {
+    /** Serializes [obj] with every string encrypted (AES-256-CBC, random IV, PKCS#7) and refs normalized to gen 0. */
+    private fun writeEncryptedValue(
+        obj: PdfObj,
+        out: ByteArrayOutputStream,
+        keySpec: SecretKeySpec,
+        cipher: Cipher,
+        iv: ByteArray,
+        random: SecureRandom
+    ) {
         when (obj) {
             is PdfString -> {
-                val iv = ByteArray(16).also { random.nextBytes(it) }
-                val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+                random.nextBytes(iv)
+                cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(iv))
                 out.write(hex(iv + cipher.doFinal(obj.bytes)).toByteArray(StandardCharsets.US_ASCII))
             }
             is PdfArray -> {
                 out.write('['.code)
                 obj.items.forEachIndexed { i, item ->
                     if (i > 0) out.write(' '.code)
-                    writeEncryptedValue(item, out, key, random)
+                    writeEncryptedValue(item, out, keySpec, cipher, iv, random)
                 }
                 out.write(']'.code)
             }
@@ -205,14 +236,15 @@ object PdfEncryptor {
                 out.write("<<".toByteArray(StandardCharsets.US_ASCII))
                 for ((k, v) in obj.map) {
                     out.write(" /".toByteArray(StandardCharsets.US_ASCII))
-                    out.write(k.toByteArray(StandardCharsets.ISO_8859_1))
+                    out.write(PdfName.escapeForWrite(k).toByteArray(StandardCharsets.ISO_8859_1))
                     out.write(' '.code)
-                    writeEncryptedValue(v, out, key, random)
+                    writeEncryptedValue(v, out, keySpec, cipher, iv, random)
                 }
                 out.write(" >>".toByteArray(StandardCharsets.US_ASCII))
             }
-            // Numbers, names, booleans, null and references carry no secret text
-            else -> serialize(obj, out) { it }
+            is PdfRef -> out.write("${obj.num} 0 R".toByteArray(StandardCharsets.US_ASCII))
+            // Numbers, names, booleans and null carry no secret text
+            else -> serialize(obj, out) { PdfRef(it.num, 0) }
         }
     }
 

@@ -91,9 +91,19 @@ object AutoBackupPolicy {
         return nowMs - lastMs >= intervalDays * DAY_MS - 2 * 60 * 60 * 1000L
     }
 
+    private val AUTO_BACKUP_NAME_REGEX =
+        Regex("^${Regex.escape(PREFIX)}(\\d{4}-\\d{2}-\\d{2}-\\d{4})(?: \\((\\d+)\\))?\\.zip$")
+
     /** Automatic backups among [names] to delete so only the newest [keep] remain; other files are never touched. */
     fun toDelete(names: List<String>, keep: Int = KEEP): List<String> {
-        val ours = names.filter { it.startsWith(PREFIX) && it.endsWith(".zip") }.sortedDescending()
+        val ours = names.mapNotNull { name ->
+            val match = AUTO_BACKUP_NAME_REGEX.matchEntire(name) ?: return@mapNotNull null
+            Triple(match.groupValues[1], match.groupValues[2].toIntOrNull() ?: 0, name)
+        }.sortedWith(
+            compareByDescending<Triple<String, Int, String>> { it.first }
+                .thenByDescending { it.second }
+                .thenByDescending { it.third }
+        ).map { it.third }
         return ours.drop(keep.coerceAtLeast(1))
     }
 }

@@ -1,5 +1,6 @@
 package com.frscan.app.data.prefs
 
+import android.annotation.SuppressLint
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
@@ -11,10 +12,12 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.io.IOException
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
@@ -87,6 +90,10 @@ data class UserPrefsState(
     val autoBackupFailedMs: Long = 0L,
     /** Book Split page order last used (true: right page first); null follows the app language. */
     val bookSplitRightFirst: Boolean? = null,
+    /** Snapshot token of the last completed automatic backup to skip unchanged libraries. */
+    val lastAutoBackupToken: String = "",
+    /** Cached GitHub Releases ETag for conditional 304 checks. */
+    val updateEtag: String = "",
     val isLoaded: Boolean = false
 )
 
@@ -101,11 +108,13 @@ class UserPreferences(private val context: Context) {
                 .getBoolean(KEY_BIOMETRIC_SYNC, false)
         }
 
+        // commit() is deliberate so an immediate process kill cannot leave cold-start unlocked.
+        @SuppressLint("ApplySharedPref")
         fun saveBiometricLockSync(context: Context, enabled: Boolean) {
             context.getSharedPreferences(SECURITY_SYNC_PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_BIOMETRIC_SYNC, enabled)
-                .apply()
+                .commit()
         }
     }
 
@@ -131,6 +140,8 @@ class UserPreferences(private val context: Context) {
         val AUTO_BACKUP_DAYS = intPreferencesKey("auto_backup_days")
         val LAST_AUTO_BACKUP_MS = longPreferencesKey("last_auto_backup_ms")
         val AUTO_BACKUP_FAILED_MS = longPreferencesKey("auto_backup_failed_ms")
+        val LAST_AUTO_BACKUP_TOKEN = stringPreferencesKey("last_auto_backup_token")
+        val UPDATE_ETAG = stringPreferencesKey("update_etag")
     }
 
     val prefsFlow: Flow<UserPrefsState> = context.dataStore.data
@@ -138,15 +149,16 @@ class UserPreferences(private val context: Context) {
             if (err is IOException) emit(emptyPreferences()) else throw err
         }
         .map { prefs ->
-            val bioEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false
-            if (bioEnabled != isBiometricLockEnabledSync(context)) {
-                saveBiometricLockSync(context, bioEnabled)
-            }
+            // Fail closed on DataStore IOException/corruption: if BIOMETRIC_LOCK is absent,
+            // keep the synchronous SharedPreferences flag instead of unlocking the app.
+            val bioEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: isBiometricLockEnabledSync(context)
+            val resolvedLanguage = prefs[Keys.LANGUAGE]?.let {
+                runCatching { AppLanguage.valueOf(it) }.getOrNull()
+            } ?: LocaleHelper.getSavedLanguageSync(context)
             UserPrefsState(
                 themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
                     ?: ThemeMode.SYSTEM,
-                language = prefs[Keys.LANGUAGE]?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
-                    ?: AppLanguage.SYSTEM,
+                language = resolvedLanguage,
                 autoLaunchScanner = prefs[Keys.AUTO_LAUNCH_SCANNER] ?: false,
                 defaultPageSize = prefs[Keys.DEFAULT_PAGE_SIZE]?.let { runCatching { PdfPageSize.valueOf(it) }.getOrNull() }
                     ?: PdfPageSize.A4,
@@ -168,6 +180,8 @@ class UserPreferences(private val context: Context) {
                 lastAutoBackupMs = prefs[Keys.LAST_AUTO_BACKUP_MS] ?: 0L,
                 autoBackupFailedMs = prefs[Keys.AUTO_BACKUP_FAILED_MS] ?: 0L,
                 bookSplitRightFirst = prefs[Keys.BOOK_SPLIT_RIGHT_FIRST],
+                lastAutoBackupToken = prefs[Keys.LAST_AUTO_BACKUP_TOKEN] ?: "",
+                updateEtag = prefs[Keys.UPDATE_ETAG] ?: "",
                 isLoaded = true
             )
         }
@@ -213,7 +227,9 @@ class UserPreferences(private val context: Context) {
     }
 
     suspend fun setBiometricLockEnabled(enabled: Boolean) {
-        saveBiometricLockSync(context, enabled)
+        withContext(Dispatchers.IO) {
+            saveBiometricLockSync(context, enabled)
+        }
         context.dataStore.edit { it[Keys.BIOMETRIC_LOCK] = enabled }
     }
 
@@ -221,8 +237,11 @@ class UserPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
     }
 
-    suspend fun recordUpdateCheck(timestampMs: Long) {
-        context.dataStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = timestampMs }
+    suspend fun recordUpdateCheck(timestampMs: Long, etag: String? = null) {
+        context.dataStore.edit {
+            it[Keys.LAST_UPDATE_CHECK_MS] = timestampMs
+            if (etag != null) it[Keys.UPDATE_ETAG] = etag
+        }
     }
 
     /** The stored preferences right now. */
@@ -237,18 +256,23 @@ class UserPreferences(private val context: Context) {
         context.dataStore.edit {
             it[Keys.SAVE_FOLDER_URI] = uri
             it[Keys.SAVE_FOLDER_NAME] = name
+            it[Keys.AUTO_BACKUP_FAILED_MS] = 0L
             if (uri.isEmpty()) it[Keys.AUTO_BACKUP_DAYS] = 0
         }
     }
 
     suspend fun setAutoBackupDays(days: Int) {
-        context.dataStore.edit { it[Keys.AUTO_BACKUP_DAYS] = days.coerceIn(0, 365) }
+        context.dataStore.edit {
+            it[Keys.AUTO_BACKUP_DAYS] = days.coerceIn(0, 365)
+            it[Keys.AUTO_BACKUP_FAILED_MS] = 0L
+        }
     }
 
-    suspend fun setLastAutoBackup(timestampMs: Long) {
+    suspend fun setLastAutoBackup(timestampMs: Long, snapshotToken: String? = null) {
         context.dataStore.edit {
             it[Keys.LAST_AUTO_BACKUP_MS] = timestampMs
             it[Keys.AUTO_BACKUP_FAILED_MS] = 0L
+            if (snapshotToken != null) it[Keys.LAST_AUTO_BACKUP_TOKEN] = snapshotToken
         }
     }
 

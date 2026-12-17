@@ -1,6 +1,7 @@
 package com.frscan.app.engine
 
 import android.graphics.Bitmap
+import android.os.Build
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -31,10 +32,19 @@ object FoldFinder {
 
     /** Suggested split ratio for [bitmap] (already turned as shown), or 0.5 if it is too small. */
     fun suggestSplit(bitmap: Bitmap): Float {
-        val row = IntArray(bitmap.width)
-        return suggestSplit(bitmap.width, bitmap.height) { y, out ->
-            bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
-            System.arraycopy(row, 0, out, 0, row.size)
+        val readable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            bitmap.config == Bitmap.Config.HARDWARE
+        ) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return 0.5f
+        } else {
+            bitmap
+        }
+        return try {
+            suggestSplit(readable.width, readable.height) { y, out ->
+                readable.getPixels(out, 0, readable.width, 0, y, readable.width, 1)
+            }
+        } finally {
+            if (readable !== bitmap) readable.recycle()
         }
     }
 
@@ -131,10 +141,11 @@ object FoldFinder {
     private fun smooth(v: FloatArray, r: Int): FloatArray {
         val n = v.size
         val out = FloatArray(n)
-        var acc = 0f
-        for (k in -r..r) acc += v[(k).coerceIn(0, n - 1)]
+        var acc = 0.0
+        for (k in -r..r) acc += v[k.coerceIn(0, n - 1)]
+        val inv = 1.0 / (2 * r + 1)
         for (i in 0 until n) {
-            out[i] = acc / (2 * r + 1)
+            out[i] = (acc * inv).toFloat()
             acc += v[(i + r + 1).coerceIn(0, n - 1)] - v[(i - r).coerceIn(0, n - 1)]
         }
         return out
